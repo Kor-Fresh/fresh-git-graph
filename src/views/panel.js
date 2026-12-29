@@ -8,6 +8,8 @@ const t=key=>translate(key,language(preference,orca.locale||navigator.language))
 const $=s=>document.querySelector(s)
 const popup=$('#popup'), dialog=$('dialog'), graph=$('#graph')
 let state, selected, scope='', generation=0, requestNo=0
+let syncing=false,acting=false,localFile,detailMode
+const changesButton=$('#changes')
 let user='',fromDate='',toDate='',filePath=''
 const el=(tag,label,cls='')=>{
   const node=document.createElement(tag)
@@ -144,6 +146,8 @@ async function load(filter=''){
   close()
   dialog.close()
   state=null
+  changesButton.hidden=true
+  localFile=null
   selected=null
   graph.replaceChildren()
   $('#tree').replaceChildren()
@@ -155,10 +159,55 @@ async function load(filter=''){
   if(id!==generation) return
   state=data
   scope=filter
+  present()
+}
+function present(){
   labelIcon($('#branches'),'branch',(state.current||'HEAD')+' ▾')
-  $('#abort').hidden=!state.op
   tree($('#tree'),$('#filter').value)
   render()
+}
+async function syncRepository(){
+  const before=state
+  const blocked=()=>document.hidden||dialog.open||!popup.hidden||acting||before!==state
+  if(syncing||!before||blocked())return
+  syncing=true
+  try{
+    const {changed,snapshot}=await call('poll')
+    if(!changed||blocked())return
+    if(snapshot.id!==before.id)return await resetFilters()
+    if(snapshot.graphStamp===before.graphStamp){
+      state={...before,...snapshot}
+      renderStatus()
+    }else{
+      let filter=scope
+      if(filter&&filter==='refs/heads/'+before.current&&before.current!==snapshot.current)
+        filter='refs/heads/'+snapshot.current
+      if(!snapshot.refs.some(r=>r.key===filter))filter=''
+      const data=await call('load',{filter,path:filePath})
+      if(blocked())return
+      if(data.id!==before.id)return await resetFilters()
+      state=data
+      scope=filter
+      present()
+    }
+    if(footer.hidden)return
+    if(localFile){
+      if(localFile.path&&JSON.stringify(before.changes)===JSON.stringify(state.changes))
+        $('nav .active').click()
+      else showChanges()
+    }
+    else if(selected){
+      if(![...state.rows,...state.refs].some(r=>r.oid===selected.oid)){
+        ++requestNo
+        footer.hidden=true
+        selected=null
+      }else if(detailMode==='work'||(detailMode==='compare'&&before.head!==state.head)){
+        await detail(selected,detailMode,$('.row.selected'))
+      }
+    }
+  }catch(error){
+    if(!blocked())notice(error.message,true)
+  }finally{syncing=false}
 }
 function render(){
   if(!state) return
@@ -190,6 +239,7 @@ function render(){
     if(labels)refsCell.append(el('span',labels,'other-refs'))
     refsCell.title=[refsCell.firstElementChild?.title,labels].filter(Boolean).join(' · ')
     b.className='row'+(refsCell.childElementCount?' tip':'')
+    if(oid===selected?.oid)b.classList.add('selected')
     b.title=oid+' · '+title+' · '+author+' · '+stamp+' '+refsCell.title
     b.append(images[i],el('span',title,'title'),refsCell,
       el('span',author,'author'),el('time',stamp),el('small',oid.slice(0,8)))
@@ -209,6 +259,14 @@ function render(){
     $('#'+id).classList.toggle('active',!!value)
     $('#'+id).title=value
   }
+  renderStatus()
+}
+function renderStatus(){
+  const count=graph.querySelectorAll('.row').length
+  $('#abort').hidden=!state.op
+  changesButton.hidden=false
+  changesButton.textContent=t('변경')+' '+new Set(state.changes.map(c=>c.path)).size
+  changesButton.setAttribute('aria-pressed',String(!!localFile))
   $('#notice').title=state.tracking?t('마지막으로 가져온 원격 추적 정보 기준'):''
   notice([scope||t('전체'),state.tracking&&state.tracking.local+' ↔ '+state.tracking.remote,user,fromDate&&t('시작 ')+fromDate,toDate&&t('종료 ')+toDate,filePath,count+' / '+state.rows.length+t(' 커밋'),state.rows.length===400?t('최근 400개'):'',
     state.op|| (state.dirty?t('변경 있음'):t('작업 트리 깨끗함')),count!==state.rows.length?t('필터 결과'):''].filter(Boolean).join('  ·  '))
@@ -309,6 +367,10 @@ $('#cancel').onclick=()=>dialog.close()
 $('#ok').onclick=()=>dialog.close('ok')
 function change(action,row,label){
   return async()=>{
+    acting=true
+    try{await execute()}finally{acting=false}
+  }
+  async function execute(){
     const stamp=state.stamp
     const value=label?await ask(label,row?.name||row?.title||'',label,['commit','amend'].includes(action)?'feat:: ':''):''
     if(value===null||stamp!==state?.stamp)return
@@ -464,6 +526,8 @@ function toolsForDiff(){
   refreshLayout()
 }
 function output(title,text){
+  localFile=null
+  changesButton.setAttribute('aria-pressed','false')
   diffRows=null
   restoreAt=null
   viewer.className=''
@@ -472,13 +536,19 @@ function output(title,text){
   $('nav').hidden=false
   close()
   $('footer').hidden=false
-  $('#caption').replaceChildren(el('span',title),button(t('닫기'),()=>{$('footer').hidden=true}))
+  $('#caption').replaceChildren(el('span',title),button(t('닫기'),()=>{
+    ++requestNo
+    footer.hidden=true
+    localFile=null
+    changesButton.setAttribute('aria-pressed','false')
+  }))
   $('nav').replaceChildren()
   $('pre').textContent=text
   sizeFooter()
 }
 async function detail(row,mode,b){
   selected=row
+  detailMode=mode
   const n=++requestNo
   $('.selected')?.classList.remove('selected')
   b?.classList.add('selected')
@@ -502,20 +572,81 @@ async function detail(row,mode,b){
       if(displayed)positions.set(displayed,position())
       restoreAt=null
       displayed=file
-      if(mode==='tree'||result.data.replace(/\n$/,'').split('\n',12001).length>12000){
-        diffRows=null
-        viewer.className=''
-        viewer.textContent=result.data
-        viewer.scrollTop=0
-      }else{
-        diffRows=parseDiff(result.data)
-        renderDiff(positions.get(file))
-      }
+      showDiff(result.data,positions.get(file),mode==='tree')
     })
     $('nav').append(item)
   }
   if(mode!=='tree') $('nav button')?.click()
 }
+function showDiff(text,anchor,plain=false){
+  if(plain||!text||text.replace(/\n$/,'').split('\n',12001).length>12000){
+    diffRows=null
+    viewer.className=''
+    viewer.textContent=text||(!plain?t('표시할 코드 차이가 없습니다.'):'')
+    viewer.scrollTop=0
+  }else{
+    diffRows=parseDiff(text)
+    renderDiff(anchor)
+  }
+}
+function showChanges(){
+  const nav=$('nav')
+  if(!localFile){
+    selected=null
+    $('.row.selected')?.classList.remove('selected')
+    output(t('변경 파일'),'')
+    toolsForDiff()
+    changesButton.setAttribute('aria-pressed','true')
+  }
+  ++requestNo
+  const target=state.changes.find(c=>c.path===localFile?.path&&c.kind===localFile.kind)
+    ||state.changes.find(c=>c.path===localFile?.path)
+  const top=target?nav.scrollTop:0
+  nav.replaceChildren()
+  if(!state.changes.length){
+    localFile={}
+    $('#caption span').textContent=t('변경 파일')
+    showDiff(t('변경 파일 없음'),null,true)
+    return
+  }
+  for(const [kind,label] of [['unstaged',t('스테이징 안 됨')],['staged',t('스테이징됨')],['untracked',t('추적되지 않음')]]){
+    const files=state.changes.filter(c=>c.kind===kind)
+    if(!files.length)continue
+    nav.append(el('div',label+' · '+files.length,'group'))
+    for(const file of files){
+      const {path,status,previousPath}=file
+      const title=previousPath?previousPath+' → '+path:path
+      const item=button(title,async()=>{
+        const n=++requestNo
+        const same=localFile?.path===path&&localFile.kind===kind
+        localFile=file
+        nav.querySelector('.active')?.classList.remove('active')
+        item.classList.add('active')
+        $('#caption span').textContent=label+' · '+title
+        if(!same){
+          restoreAt=null
+          showDiff(t('불러오는 중…'),null,true)
+        }
+        try{
+          const {diff}=await call('changes',{path,kind})
+          if(n===requestNo)showDiff(diff,same?position():null)
+        }catch(error){
+          if(n===requestNo)showDiff(error.message,null,true)
+        }
+      })
+      const slash=path.lastIndexOf('/')
+      const name=el('span',path.slice(slash+1))
+      if(slash>=0)name.append(el('small',path.slice(0,slash)))
+      item.className='file'
+      item.replaceChildren(el('strong',status,status==='?'?'new':status),name)
+      nav.append(item)
+      if(file===target)item.click()
+    }
+  }
+  if(!target)nav.querySelector('button').click()
+  nav.scrollTop=top
+}
+changesButton.onclick=()=>{if(state)showChanges()}
 const interactive=()=>t('대화형 편집기와 충돌 복구가 필요한 작업입니다. 터미널을 이용하세요.')
 function createItems(row){
   return [[t('새 브랜치…'),change('branch',row,t('브랜치 이름'))],[t('새 태그…'),change('tag',row,t('태그 이름'))],
@@ -777,6 +908,9 @@ safe(async()=>{
   localize()
   const poll=async()=>{try{if(await orca.storage.get('autoUpdate')===true)await call('updates',{mode:'auto'})}catch{}}
   orca.on('workspace.changed',safe(resetFilters))
+  document.addEventListener('visibilitychange',syncRepository)
+  window.addEventListener('focus',syncRepository)
+  setInterval(syncRepository,3000)
   try{await load()}finally{
     poll()
     setInterval(poll,6*60*60*1000)

@@ -18,6 +18,16 @@ input:focus{outline:1px solid #619bff}
 #refresh{font-size:18px;padding:0 5px}
 #notice{color:var(--muted);padding:3px 10px;max-height:78px;overflow:auto;overflow-wrap:anywhere}
 #notice.error,#abort{color:#ff9c90}
+#status{display:flex;align-items:center;border-bottom:1px solid var(--edge)}
+#changes{margin:3px 0 3px 6px;color:#b5d2ff;background:#27384f;font-weight:600}
+#changes:hover,#changes[aria-pressed=true]{background:#34598a;color:white}
+nav .group{color:#b5c5dc;font-weight:600;padding:5px 6px}
+#details nav button.file{display:flex;align-items:center;gap:7px;padding:4px 6px}
+.file strong{color:#8abaff;width:1em;flex:none}
+.file :is(.A,.new){color:#8bd6a1}
+.file :is(.D,.U){color:#ff9c90}
+.file span{overflow:hidden;text-overflow:ellipsis}
+.file small{display:block;overflow:hidden;text-overflow:ellipsis;color:#acb9cd}
 main,#details{display:flex;min-height:0;flex:1}
 aside,nav{width:24%;border-right:1px solid var(--edge);padding:6px;overflow:auto;min-width:145px}
 summary{padding:4px;color:#becae0}

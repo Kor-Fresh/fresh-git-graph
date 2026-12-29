@@ -74,6 +74,56 @@ test('로그와 루트 diff, 패치, 파일 조회 및 원격 작업공간 거�
   assert.match((await load()).error,/로컬/)
 })
 
+test('변경 목록과 diff는 같은 파일의 스테이징 전후 및 미추적 파일을 구분한다',async t=>{
+  const {git,workspace,file,load,call}=fixture(t)
+  writeFileSync(file,'중간')
+  git('add','.')
+  writeFileSync(file,'최종')
+  mkdirSync(join(workspace.path,'dir'))
+  git('config','core.autocrlf','true')
+  writeFileSync(join(workspace.path,'dir','-new.txt'),'새 파일\n')
+  const {stamp,changes}=await load()
+  assert.deepEqual(changes,[
+    {kind:'staged',status:'M',path:'한 글.txt'},
+    {kind:'unstaged',status:'M',path:'한 글.txt'},
+    {kind:'untracked',status:'?',path:'dir/-new.txt'}
+  ])
+  const read=change=>call({type:'changes',stamp,...change})
+  assert.match((await read(changes[0])).diff,/-첫째[\s\S]*\+중간/)
+  assert.match((await read(changes[1])).diff,/-중간[\s\S]*\+최종/)
+  assert.match((await read(changes[2])).diff,/\+새 파일/)
+  for(const path of ['../secret','.git/config','한 글.txt','dir','--stat']){
+    assert.ok((await read({kind:'untracked',path})).error)
+  }
+  assert.deepEqual(await call({type:'poll',stamp}),{changed:false})
+  writeFileSync(file,'다시 저장')
+  const result=await call({type:'poll',stamp})
+  assert.ok(result.changed)
+  assert.match((await read({...changes[1],stamp:result.snapshot.stamp})).diff,/\+다시 저장/)
+  const {head:oid,stamp:fresh}=result.snapshot
+  assert.deepEqual((await call({type:'inspect',stamp:fresh,oid,mode:'commit'})).data,['한 글.txt'])
+  assert.ok((await read(changes[1])).error)
+})
+
+test('외부 체크아웃과 커밋, 원격 추적 변경 및 이름 변경을 감지한다',async t=>{
+  const {git,load,call,add}=fixture(t)
+  const poll=({stamp})=>call({type:'poll',stamp})
+  const before=await load()
+  git('switch','-qc','side')
+  assert.ok((await poll(before)).changed)
+  const branch=await load()
+  assert.equal(branch.current,'side')
+  add('새 커밋')
+  assert.ok((await poll(branch)).changed)
+  const commit=await load()
+  git('update-ref','refs/remotes/origin/side','HEAD')
+  assert.ok((await poll(commit)).changed)
+  git('mv','한 글.txt','이동.txt')
+  const {stamp,changes}=await load()
+  assert.deepEqual(changes,[{path:'이동.txt',previousPath:'한 글.txt',kind:'staged',status:'R'}])
+  assert.match((await call({type:'changes',stamp,...changes[0]})).diff,/rename from 한 글.txt/)
+})
+
 test('입력 검증과 승인 토큰 재사용, 변경 및 충돌 보호',async t=>{
   const {prepare,apply,change,file,git}=fixture(t)
   for(const value of ['-f','a..b','a;touch','../x']) assert.ok((await prepare('branch',{value})).error)

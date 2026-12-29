@@ -6,6 +6,10 @@ Open **Git Graph** in Orca to explore the active local repository. Hover a line 
 
 ![Git Graph running in Orca with a local demo repository](docs/images/git-graph-en.png)
 
+## Live changes
+
+Select **Changes** above the graph to see unstaged, staged and untracked files. Select a file to see its diff. A partially staged file appears in both groups and counts once. While visible, the panel checks local Git state every three seconds and on focus. It follows external checkouts, commits and local pushes. To see other people's pushes, run a fetch in your Git client.
+
 ## Compare changes in 0.3.0
 
 Select a commit, then a file. **Unified view** shows the old and new line numbers together. **Side by side** puts the old file on the left and the new file on the right. Both panes scroll vertically together. Blue marks paired changes, red marks deletions and green marks additions.

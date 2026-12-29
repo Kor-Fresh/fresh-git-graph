@@ -2,6 +2,7 @@ import {t} from './request-locale.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync, realpathSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { resolve, isAbsolute, dirname, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 
@@ -30,22 +31,25 @@ export async function repository(orca) {
         ...args], {cwd, env, windowsHide:true, maxBuffer:4*1024*1024, timeout:30000})
       return result.stdout
     } catch(e) {
+      // --no-index의 차이 코드는 1이며 줄바꿈 변환 경고가 함께 출력될 수 있다.
+      if(args[0]==='diff' && args[1]==='--no-index' && e.code===1 && e.stdout.startsWith('diff --git '))return e.stdout
       const reason = e.killed ? t('시간 초과') : e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? t('출력 4 MiB 초과') :
         e.stderr?.replace(/\S+:\/\/\S+/g,t('[주소]')).slice(0,450) || e.code
       throw Error('Git '+args[0]+t(' 실패 · ')+reason)
     }
   }
-  const root = realpathSync((await git('rev-parse','--show-toplevel')).trimEnd())
+  const [top,dir] = (await git('rev-parse','--show-toplevel','--absolute-git-dir')).trimEnd().split('\n')
+  const root = realpathSync(top)
   requireValid(root === cwd,t('저장소 루트를 작업공간으로 열어 주세요.'))
   const id = digest([w.id,root])
-  return {git, root, id}
+  return {git, root, id, dir}
 }
 
-export async function snapshot({git, id}) {
-  const [raw, branch, dir, status, trees, url] = await Promise.all([
+export async function snapshot({git, id, root, dir}) {
+  const [raw, branch, status, trees, url] = await Promise.all([
     git('for-each-ref','--sort=-committerdate','--format=%(refname)%09%(objectname)%09%(*objectname)%09%(upstream:short)%09%(symref)%09%(upstream)','refs/heads','refs/remotes','refs/tags'),
-    git('branch','--show-current'), git('rev-parse','--absolute-git-dir'),
-    git('status','--porcelain=v1','-z','--untracked-files=normal','--ignore-submodules=none'),
+    git('branch','--show-current'),
+    git('status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=none'),
     git('worktree','list','--porcelain','-z'), git('remote','get-url','origin').catch(()=>'')
   ])
   const refs = lines(raw).flatMap(line => {
@@ -57,21 +61,56 @@ export async function snapshot({git, id}) {
   const head = current ? refs.find(r=>r.key==='refs/heads/'+current)?.oid || '' :
     (await git('rev-parse','--verify','HEAD')).trim()
   const op = ['rebase-merge','rebase-apply','CHERRY_PICK_HEAD','REVERT_HEAD','MERGE_HEAD','sequencer','BISECT_START','index.lock']
-    .find(file=>existsSync(resolve(dir.trimEnd(),file))) || ''
+    .find(file=>existsSync(resolve(dir,file))) || ''
   const entries = status.split('\0').filter(Boolean)
-  let staged = false, unstaged = false
+  const changes=[]
   for(let i=0;i<entries.length;i++) {
-    const [x,y]=entries[i]
-    if('MADRCUT'.includes(x)) staged=true
-    if(y!==' ') unstaged=true
-    if('RC'.includes(x)) i++
+    const entry=entries[i], [x,y]=entry, path=entry.slice(3)
+    if(x==='?') changes.push({kind:'untracked',status:'?',path})
+    else if(['DD','AU','UD','UA','DU','AA','UU'].includes(entry.slice(0,2))){
+      changes.push({kind:'unstaged',status:'U',path})
+    }else{
+      for(const [kind,status] of [['staged',x],['unstaged',y]]){
+        if(status===' ')continue
+        const change={kind,status,path}
+        if('RC'.includes(status))change.previousPath=entries[++i]
+        changes.push(change)
+      }
+    }
+  }
+  const staged=changes.some(c=>c.kind==='staged')
+  const work=changes.filter(c=>c.kind!=='staged')
+  const unstaged=work.length>0
+  // 이미 수정된 파일을 다시 저장하면 status 문자는 그대로다. 대량 변경도 동시 조회 수를 제한한다.
+  const stats=[]
+  for(let i=0;i<work.length;i+=64){
+    stats.push(...await Promise.all(work.slice(i,i+64).map(async ({path})=>{
+      const info=await lstat(resolve(root,path)).catch(()=>null)
+      return info && [info.mtimeMs,info.ctimeMs,info.size]
+    })))
   }
   const index = staged ? await git('diff','--cached','--raw','--no-abbrev','-z','--no-ext-diff') : ''
   const match = url.trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?$/i)
   const github = match ? 'https://github.com/'+match[1] : ''
-  return {id, current, head, refs, github, op, staged, unstaged, dirty:!!status,
+  const graphStamp=digest([id,raw,head,current,trees,url])
+  return {id, current, head, refs, github, op, staged, unstaged, dirty:!!status, changes, graphStamp,
     busy:trees.split('\0').filter(x=>x.startsWith('branch ')).map(x=>x.slice(7)),
-    stamp:digest([id,raw,head,current,op,status,index,trees,url])}
+    stamp:digest([graphStamp,op,status,index,stats])}
+}
+
+export async function changeDiff({git,root},s,{path,kind}){
+  const change=s.changes.find(c=>c.path===path && c.kind===kind)
+  requireValid(change)
+  const safe=['--no-ext-diff','--no-textconv']
+  if(kind==='untracked'){
+    // 중첩 저장소 등 디렉터리는 --no-index로 재귀 조회하지 않는다.
+    const file=resolve(root,path)
+    const info=await lstat(file)
+    requireValid(info.isFile() || info.isSymbolicLink())
+    return git('diff','--no-index',...safe,'--','/dev/null','./'+path)
+  }
+  return git('diff',...safe,...(kind==='staged'?['--cached']:[]),'--',
+    ...(change.previousPath?[change.previousPath]:[]),path)
 }
 
 // 커밋별 호출 없이 두 팁의 도달 집합을 구한다. 잘린 집합의 부재는 근거로 삼지 않는다.

@@ -13,8 +13,38 @@ const rows=['로그 필터 개선','브랜치 검색 추가','파일 비교 화�
 }))
 const refs=['main','feature/search','origin/main'].map((name,i)=>({name,key:(i===2?'refs/remotes/':'refs/heads/')+name,kind:i===2?'remotes':'heads',oid:rows[[0,4,2][i]].oid}))
 refs[0].upstream='origin/main'
-const mock=`const orca={locale:"ko-KR",storage:{async get(){return null},async set(){}},on(){},plugin:{async request(_,q){return q.type==='load'?${JSON.stringify({rows,refs,head:rows[0].oid,current:'main'})}:{data:q.file?'@@ -1 +1 @@\\n-before\\n+after':['src/panel.js']}}}};`
+const changes=[
+  {path:'src/panel.js',status:'M',kind:'unstaged'},
+  {path:'src/저장.js',status:'A',kind:'staged'},
+  {path:'src/new.js',status:'?',kind:'untracked'}
+]
+const mock=`
+let fixture=${JSON.stringify({id:'demo',stamp:'v1',graphStamp:'g1',rows,refs,head:rows[0].oid,current:'main',changes,dirty:true})}
+const orca={locale:"ko-KR",storage:{async get(){return null},async set(){}},on(){},plugin:{async request(_,q){
+  if(q.type==='load')return structuredClone(fixture)
+  if(q.type==='poll'){
+    const {rows,...snapshot}=fixture
+    return {changed:q.stamp!==fixture.stamp,snapshot:structuredClone(snapshot)}
+  }
+  if(q.type==='changes'){
+    if(q.stamp!==fixture.stamp||!fixture.changes.some(c=>c.path===q.path&&c.kind===q.kind))return {error:'잘못된 변경 요청'}
+    return {diff:'@@ -1 +1 @@\\n-before\\n+'+q.path+' '+fixture.stamp}
+  }
+  return {data:q.file?'@@ -1 +1 @@\\n-before\\n+after':['src/panel.js']}
+}}};`
 const checks=`
+function waitForDiff(path){
+  return new Promise(resolve=>{
+    const observer=new MutationObserver(check)
+    function check(){
+      if(!viewer.textContent.includes(path+' '+fixture.stamp))return
+      observer.disconnect()
+      resolve()
+    }
+    observer.observe(viewer,{childList:true,subtree:true,characterData:true})
+    check()
+  })
+}
 setTimeout(()=>{
   const sample=[
     {oid:'abcd',title:'alpha',author:'한',time:1700000000},
@@ -102,8 +132,37 @@ setTimeout(()=>{
   controls[0].click()
   controls[1].click()
   if(document.querySelector('footer.expanded')||document.querySelectorAll('.code-pane').length!==1)return
+  document.body.dataset.step='변경 파일 목록'
+  document.querySelector('#changes').click()
+  const files=[...document.querySelectorAll('footer nav button')]
+  if(footer.hidden||files.length!==3)return
+  const target=fixture.changes.find(c=>files[1].textContent.includes(c.path.split('/').pop()))
+  if(!target)return
+  document.body.dataset.step='선택 파일 비교'
+  files[1].click()
+  await waitForDiff(target.path)
+  document.body.dataset.step='저장 후 비교 갱신'
+  fixture.stamp='v2'
+  await syncRepository()
+  await waitForDiff(target.path)
+  if(graph.querySelector('.row')!==first)return
+  document.body.dataset.step='변경 없음'
+  const savedChanges=fixture.changes
+  fixture={...fixture,changes:[],dirty:false,stamp:'clean'}
+  await syncRepository()
+  if(viewer.textContent!==t('변경 파일 없음')||document.querySelector('nav button'))return
+  fixture={...fixture,changes:savedChanges,dirty:true,stamp:'edited'}
+  await syncRepository()
+  await waitForDiff(savedChanges[0].path)
+  document.querySelectorAll('nav button')[1].click()
+  await waitForDiff(target.path)
+  document.body.dataset.step='외부 체크아웃'
+  fixture={...fixture,stamp:'v3',graphStamp:'g2',current:'feature/search',head:fixture.refs[1].oid}
+  await syncRepository()
+  if(graph.querySelector('.head-badge strong')?.textContent!==fixture.current||
+    !document.querySelector('#branches').textContent.includes(fixture.current))return
   document.body.dataset.passed='yes'
-  dot.dispatchEvent(new Event('pointerenter'))
+  graph.children[1].querySelector('circle').dispatchEvent(new Event('pointerenter'))
   },180)
 },100)`
 const page=join(dir,'preview.html')
@@ -116,7 +175,7 @@ try{
       '--user-data-dir='+join(dir,'profile'),'--window-size='+width+',640','--virtual-time-budget=1500',
       '--dump-dom','--screenshot='+join(process.cwd(),'output','preview-'+width+'.png'),pathToFileURL(page).href
     ],{encoding:'utf8',windowsHide:true,timeout:20000})
-    assert.ok(result.includes('data-passed="yes"'),'화면 동작 확인 실패')
+    assert.ok(result.includes('data-passed="yes"'),width+'px 화면 동작 확인 실패 · '+(result.match(/data-step="([^"]+)"/)?.[1]||'기본 화면'))
     console.log(width+'px 화면 확인 완료')
   }
 }finally{rmSync(dir,{recursive:true,force:true,maxRetries:4})}

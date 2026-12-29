@@ -1,7 +1,7 @@
 import {updater} from './utils/update.mjs'
 import {t,requestLocale} from './utils/request-locale.mjs'
 import { randomUUID } from 'node:crypto'
-import { repository, snapshot, log, trackingRows, inspect, plan, requireValid, githubChecks, verifyAccount } from './utils/git.mjs'
+import { repository, snapshot, log, trackingRows, inspect, changeDiff, plan, requireValid, githubChecks, verifyAccount } from './utils/git.mjs'
 
 export default function activate(orca) {
   let pending, writing=false
@@ -43,15 +43,17 @@ export default function activate(orca) {
         } finally { writing=false }
       }
       const s = await snapshot(repo)
+      if(type==='poll')return stamp===s.stamp ? {changed:false} : {changed:true,snapshot:s}
       if(type==='load') {
         const rows = await log(repo,s,input.filter,input.path)
-        visible.set(s.stamp,new Set([...rows,...s.refs].map(r=>r.oid)))
+        visible.set(s.graphStamp,new Set([...rows,...s.refs].map(r=>r.oid)))
         if(visible.size>8) visible.delete(visible.keys().next().value)
         const tracking=await trackingRows(repo,s,input.filter,rows).catch(()=>null)
         return {...s,rows,tracking}
       }
       requireValid(stamp===s.stamp,t('저장소가 변경되었습니다. 새로 고침하세요.'))
-      requireValid(visible.get(stamp)?.has(oid) || (type==='prepare' && ['commit','abort'].includes(input.action)))
+      if(type==='changes')return {diff:await changeDiff(repo,s,input)}
+      requireValid(visible.get(s.graphStamp)?.has(oid) || (type==='prepare' && ['commit','abort'].includes(input.action)))
       if(type==='inspect') return {data:await inspect(repo,s,input)}
       requireValid(type==='prepare' && !writing)
       const [summary,args] = await plan(repo,s,input)

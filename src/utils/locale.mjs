@@ -1,4 +1,9 @@
 export const messages={
+  "변경":["Changes","更改"],
+  "스테이징됨":["Staged","已暂存"],
+  "스테이징 안 됨":["Unstaged","未暂存"],
+  "추적되지 않음":["Untracked","未跟踪"],
+  "표시할 코드 차이가 없습니다.":["No code differences to display.","没有可显示的代码差异。"],
   "비교 창 높이":["Diff panel height","比较面板高度"],
   "변경 전":["Before","更改前"],
   "변경 후":["After","更改后"],
