@@ -1,4 +1,4 @@
-import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -98,6 +98,7 @@ setTimeout(()=>{
 const page=join(dir,'preview.html')
 writeFileSync(page,html.replace('<script type="module" src="panel.js"></script>',()=>'<script type="module">'+mock+read('utils/locale.mjs')+read('components/lanes.js')+read('components/icons.js')+read('views/panel.js').replace(/^import.*\n/gm,'')+checks+'</script>'))
 try{
+  mkdirSync(join(process.cwd(),'output'),{recursive:true})
   for(const width of [1040,375]){
     const result=execFileSync(process.argv[2]||'C:/Program Files/Google/Chrome/Application/chrome.exe',[
       '--headless','--disable-background-networking','--no-first-run','--disable-extensions','--disable-sync',

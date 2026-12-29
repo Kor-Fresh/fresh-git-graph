@@ -1,7 +1,10 @@
 node_modules/
 .orca/
 output/*
-!output/.gitkeep
+/environment/.gitkeep
+/src/router/.gitkeep
+/src/store/.gitkeep
+/src/types/.gitkeep
 docs/HANDOFF.md
 .env
 .env.*
