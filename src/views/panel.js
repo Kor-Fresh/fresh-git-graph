@@ -589,6 +589,7 @@ $('#settings').onclick=e=>{
       status.textContent=({local:t('공식 Git 설치만 업데이트합니다. 로컬 설치는 조회만 가능합니다.'),
         blocked:t('버전 또는 이력이 달라 업데이트를 중단했습니다.'),latest:t('최신 버전입니다.'),
         available:t('업데이트할 수 있습니다.'),busy:t('작업 중입니다. 잠시 후 다시 시도하세요.'),
+        limited:t('GitHub 조회 한도에 도달했습니다. 잠시 후 다시 확인하세요.'),
         done:t('업데이트 완료'),approval:t('터미널에서 실행 후 새 권한을 검토하세요.')})[data.status]||t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')
       if(data.command)status.append(el('code',data.command))
     }catch{status.textContent=t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')}

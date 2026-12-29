@@ -1,4 +1,5 @@
 export const messages={
+  "GitHub 조회 한도에 도달했습니다. 잠시 후 다시 확인하세요.":["GitHub rate limit reached. Check again later.","已达到 GitHub 查询上限，请稍后重试。"],
   "지금 확인":["Check now","立即检查"],
   "로컬에만 있음":["Local only","仅本地"],
   "원격에만 있음":["Remote only","仅远程"],

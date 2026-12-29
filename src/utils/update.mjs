@@ -13,10 +13,17 @@ function compare(a,b){
   const v=b.split('.')
   return a.split('.').map((x,i)=>x-v[i]).find(Boolean)||0
 }
-async function github(path){
+let retryAt=0
+export async function github(path){
+  if(Date.now()<retryAt)throw Error('rate-limit')
   const response=await fetch('https://api.github.com/repos/'+repo+'/'+path,{
     redirect:'error',signal:AbortSignal.timeout(7000),headers:{'User-Agent':'Fresh-Git-Graph'}
   })
+  if(response.status===429||(response.status===403&&response.headers.get('x-ratelimit-remaining')==='0')){
+    const reset=Number(response.headers.get('x-ratelimit-reset'))*1000
+    retryAt=reset>Date.now()?reset:Date.now()+60000
+    throw Error('rate-limit')
+  }
   if(!response.ok)throw Error()
   return response.json()
 }
@@ -57,7 +64,7 @@ export function official(p){
     p.source.url==='https://github.com/'+repo&&hash.test(p.source.resolvedCommit)
 }
 export function updater(storage,lock,run=cli,get=github){
-  let busy=false
+  let busy=false, cached
   const installed=async()=> (await run(['list'])).plugins.find(p=>p.pluginKey===key)
   return async mode=>{
     const info={version}
@@ -70,12 +77,17 @@ export function updater(storage,lock,run=cli,get=github){
       if(!info.local)info.current=p.source.resolvedCommit
       if(mode==='info')return info
       if(mode==='auto'&&await storage.get('autoUpdate')!==true)return info
-      const next=info.next=await latest(get)
+      // 설정 탭을 다시 열 때만 직전 조회를 재사용한다. 실제 설치 전에는 항상 새로 확인한다.
+      const reuse=mode==='check'&&cached?.expires>Date.now()
+      const next=info.next=reuse?cached.next:await latest(get)
+      if(!reuse)cached={next,expires:Date.now()+300000}
       if(!p)return {...info,status:'failed'}
       if(info.local)return {...info,status:'local'}
       if(next.sha===info.current)return {...info,status:'latest'}
+      if(reuse&&cached.aheadOf===info.current)return {...info,status:'available'}
       if(compare(next.version,version)<0||!stable.test(version)||
         (await get('compare/'+info.current+'...'+next.sha)).status!=='ahead')return {...info,status:'blocked'}
+      cached.aheadOf=info.current
       if(mode==='check')return {...info,status:'available'}
       if(mode==='auto'&&(await storage.get('autoUpdate')!==true||await storage.get('attempt')===next.sha))
         return {...info,status:'available'}
@@ -93,7 +105,7 @@ export function updater(storage,lock,run=cli,get=github){
       const after=await installed()
       if(!official(after)||after.source.resolvedCommit!==next.sha)throw Error()
       return {...info,status:'done'}
-    }catch{return {...info,status:'failed'}}
+    }catch(error){return {...info,status:error.message==='rate-limit'?'limited':'failed'}}
     finally{unlock?.();busy=false}
   }
 }
