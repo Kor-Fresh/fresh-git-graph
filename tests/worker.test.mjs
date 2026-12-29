@@ -30,7 +30,11 @@ function fixture(t){
   const workspace={id:'test',hostId:'local',path}
   let call
   activate({panels:{handle:(_,f)=>{call=f}},host:{call:async method=>method==='workspace.list'?{workspaces:[workspace]}:{workspaceId:'test'}}})
-  const load=options=>call({type:'load',...options})
+  const load=async options=>{
+    const response=await call({type:'load',...options})
+    assert.deepEqual(JSON.parse(JSON.stringify(response)),response)
+    return response
+  }
   const apply=token=>call({type:'apply',token})
   async function prepare(action,params={}){
     const s=await load()
@@ -207,6 +211,14 @@ test('브랜치, 변경 파일·폴더, 삭제 및 경로 탈출 거부',async t
   git('commit','-qm','feat:: 이름 변경')
   assert.deepEqual((await load({filter:'refs/heads/folder',path:'src'})).rows.map(r=>r.title),['feat:: 이름 변경'])
   assert.equal((await load({filter:'refs/heads/main',path:'한 글.txt'})).rows.length,1)
+})
+
+test('추적 대상이 없는 브랜치와 태그, 빈 결과도 JSON 응답을 반환한다',async t=>{
+  const {git,load}=fixture(t)
+  assert.equal((await load()).tracking,null)
+  git('tag','demo')
+  assert.equal((await load({filter:'refs/tags/demo'})).tracking,null)
+  assert.deepEqual((await load({path:'missing'})).rows,[])
 })
 
 test('서로 다른 이름의 추적 브랜치 도달성과 전환, 경로 필터, 분리된 HEAD',async t=>{

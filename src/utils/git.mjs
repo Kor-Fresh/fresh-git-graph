@@ -51,7 +51,7 @@ export async function snapshot({git, id}) {
   const refs = lines(raw).flatMap(line => {
     const [key,oid,peeled,upstream,sym,tracking] = line.split('\t')
     const [,kind,...parts] = key.split('/')
-    return sym ? [] : [{key,kind,name:parts.join('/'),oid:peeled||oid,upstream:upstream||'',tracking}]
+    return sym ? [] : [{key,kind,name:parts.join('/'),oid:peeled||oid,upstream:upstream||'',tracking:tracking||''}]
   })
   const current = branch.trimEnd()
   const head = current ? refs.find(r=>r.key==='refs/heads/'+current)?.oid || '' :
@@ -79,9 +79,9 @@ export async function trackingRows({git},s,filter,rows){
   const selected=s.refs.find(r=>r.key===(filter||'refs/heads/'+s.current))
   const locals=selected?.kind==='remotes'?s.refs.filter(r=>r.tracking===selected.key):[selected]
   const local=locals.find(r=>r?.key==='refs/heads/'+s.current)||(locals.length===1?locals[0]:null)
-  if(local?.kind!=='heads')return
+  if(local?.kind!=='heads')return null
   const remote=s.refs.find(r=>r.kind==='remotes'&&r.key===local.tracking)
-  if(!remote)return
+  if(!remote)return null
   const list=async oid=>new Set(lines(await git('rev-list','--max-count=60000',oid,'--')))
   const [a,b]=await Promise.all([list(local.oid),list(remote.oid)])
   const diff=a.size===60000||b.size===60000?
