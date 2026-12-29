@@ -22,9 +22,13 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 
 - **trusted-worker** 以当前用户权限运行 Node 和 Git。Git 钩子和过滤器可能运行，请仅打开可信仓库。
 - **workspace:read** 用于识别当前工作区及其本地路径。
-- **storage:own** 仅保存语言选项。
+- **storage:own** 保存语言、自动更新选项及上次尝试安装的 SHA。
 
 ## 更新与本地安装
+
+**从 GitHub 安装了 0.1.0？** 请再次运行 `orca plugin install Kor-Fresh/fresh-git-graph` 获取更新功能。从 0.2.0 起，插件会同时比较版本和提交 ID，即使版本号相同也能安装后续提交。如需固定某个提交，请保持自动更新关闭。
+
+在设置 → 更新中查看当前版本和最新版本。立即更新仅从官方 GitHub 安装当前提交的后继版本，包括已锁定的安装。自动更新默认关闭。开启后，打开面板时及面板打开期间每六小时检查一次。优先使用稳定版 vX.Y.Z 标签，否则使用 main。本地及开发安装仅检查。确认本地源目录后可用下方 CLI 更新。新增权限需手动批准。
 
 运行 `orca plugin update kor-fresh.fresh-git-graph` 检查更新。从 GitHub 安装时优先选择最新的 `vX.Y.Z` 标签，没有标签时会锁定默认分支的提交。如果显示 `pinned`，请重新运行 `orca plugin install Kor-Fresh/fresh-git-graph` 获取最新版本。如需再次批准，请先检查权限。打开本地 Git 工作区即可查看提交图。
 
@@ -36,6 +40,8 @@ orca plugin install . --json
 ```
 
 ## 功能与限制
+
+勾选徽章表示当前检出的本地分支。↑ 仅本地、↓ 仅远程、= 双方共有，依据所选或当前分支与上次获取的上游跟踪分支比较。在外部执行 fetch 后刷新。没有跟踪或无法确定时不显示标记。
 
 新提交使用仓库配置的 Git 身份。新提交信息必须以 `feat:: ` 开头。
 

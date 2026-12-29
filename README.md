@@ -22,9 +22,13 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 
 - **trusted-worker** runs Node and Git with your account’s access. Only open trusted repositories. Git hooks and filters may run.
 - **workspace:read** identifies the active workspace and its local path.
-- **storage:own** stores only the language choice.
+- **storage:own** stores the language, automatic update choice and last attempted update SHA.
 
 ## Updates and local installation
+
+**Upgrading from 0.1.0 on GitHub?** Run `orca plugin install Kor-Fresh/fresh-git-graph` once to get the updater. From 0.2.0 onward, the plugin compares commit IDs as well as versions. A later commit can be installed even if the version number is unchanged. Leave automatic updates off if you need to keep a specific commit.
+
+Settings → Updates shows the installed and latest versions. Update now checks the official GitHub repository and installs only a verified descendant commit, even for a pinned install. Automatic updates are off by default. When enabled, checks run when the panel opens and every six hours while open. Stable vX.Y.Z tags take priority, otherwise main is used. Local and development installs only check. To refresh a local copy, review your source and run the CLI update below. New permissions require manual approval.
 
 Run `orca plugin update kor-fresh.fresh-git-graph` to check for updates. GitHub installation prefers the latest `vX.Y.Z` tag and otherwise resolves the default branch to a commit. If the result is `pinned`, repeat `orca plugin install Kor-Fresh/fresh-git-graph` to fetch the latest version. Review any new approval request. Open a local Git workspace to see its graph.
 
@@ -36,6 +40,8 @@ orca plugin install . --json
 ```
 
 ## Explore and change history
+
+The check badge marks the checked-out local branch. ↑ local only, ↓ upstream only and = shared compare the selected or current branch with its last fetched upstream. Refresh after fetching externally. Missing or inconclusive tracking data is left unmarked.
 
 Combine text or hash, branch, author, inclusive dates and changed file or directory. Git loads up to 400 commits for the branch and path. The remaining filters apply to that set. At narrow widths use the branch selector. Right-click menus open by hover or click. Review the branch, direction and command before confirming checkout, cherry-pick, merge, rebase or other changes. A dirty tree blocks most changes. Staged commits and abort have separate checks.
 
