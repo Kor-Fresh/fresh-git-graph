@@ -91,12 +91,23 @@ setTimeout(()=>{
   close()
   first.click()
   for(let i=0;i<10;i++)await Promise.resolve()
-  if(document.querySelector('.add'))document.body.dataset.passed='yes'
+  if(document.querySelector('.add .numbers span:last-child')?.textContent!=='1')return
+  const controls=document.querySelectorAll('#diff-tools button')
+  controls[0].click()
+  controls[3].click()
+  if(!document.querySelector('nav').hidden||document.querySelectorAll('.code-pane').length!==2)return
+  controls[4].click()
+  if(!document.querySelector('footer.expanded'))return
+  controls[4].click()
+  controls[0].click()
+  controls[1].click()
+  if(document.querySelector('footer.expanded')||document.querySelectorAll('.code-pane').length!==1)return
+  document.body.dataset.passed='yes'
   dot.dispatchEvent(new Event('pointerenter'))
   },180)
 },100)`
 const page=join(dir,'preview.html')
-writeFileSync(page,html.replace('<script type="module" src="panel.js"></script>',()=>'<script type="module">'+mock+read('utils/locale.mjs')+read('components/lanes.js')+read('components/icons.js')+read('views/panel.js').replace(/^import.*\n/gm,'')+checks+'</script>'))
+writeFileSync(page,html.replace('<script type="module" src="panel.js"></script>',()=>'<script type="module">'+mock+read('utils/locale.mjs')+read('components/diff.js')+read('components/lanes.js')+read('components/icons.js')+read('views/panel.js').replace(/^import.*\n/gm,'')+checks+'</script>'))
 try{
   mkdirSync(join(process.cwd(),'output'),{recursive:true})
   for(const width of [1040,375]){

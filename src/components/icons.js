@@ -1,4 +1,8 @@
 const paths={
+  expand:'M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5',
+  restore:'M8 3v5H3m14 0h-5V3m0 14v-5h5M3 12h5v5',
+  split:'M2 3h16v14H2zM10 3v14',
+  unified:'M2 3h16v14H2zM5 7h10M5 10h7M5 13h9',
   settings:'M8 2h4l.6 2.4 2 .9 2.3-.9 1.6 3-1.9 1.7v2l1.9 1.7-1.6 3-2.3-.9-2 .9L12 18H8l-.6-2.2-2-.9-2.3.9-1.6-3 1.9-1.7v-2L1.5 7.4l1.6-3 2.3.9 2-.9z M7 10a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   cancel:'M5 5l10 10M15 5 5 15',
   check:'M3 10l5 5L17 5',

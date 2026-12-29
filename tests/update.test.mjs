@@ -1,6 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {updater,github,gitLatest} from '../src/utils/update.mjs'
+import {readFileSync} from 'node:fs'
+const {version}=JSON.parse(readFileSync(new URL('../orca-plugin.json',import.meta.url)))
 const a='a'.repeat(40),b='b'.repeat(40)
 function fixture(options={}){
   const state={autoUpdate:options.auto}
@@ -8,7 +10,7 @@ function fixture(options={}){
   const commands=[]
   const source={kind:options.local?'local-path':'git',url:options.url||'https://github.com/Kor-Fresh/fresh-git-graph',resolvedCommit:options.sha||a}
   const run=async args=>{
-    if(args[0]==='list')return {plugins:[{pluginKey:'kor-fresh.fresh-git-graph',version:'0.2.0',source}]}
+    if(args[0]==='list')return {plugins:[{pluginKey:'kor-fresh.fresh-git-graph',version,source}]}
     commands.push(args)
     if(options.approval)return 'approval'
     source.resolvedCommit=b
@@ -20,7 +22,7 @@ function fixture(options={}){
     if(path==='commits/main')return {sha:b}
     if(path.startsWith('compare/'))return {status:options.history||'ahead'}
     assert.equal(path,'contents/orca-plugin.json?ref='+b)
-    return {content:Buffer.from(JSON.stringify({publisher:'kor-fresh',id:'fresh-git-graph',version:options.version||'0.2.0'})).toString('base64')}
+    return {content:Buffer.from(JSON.stringify({publisher:'kor-fresh',id:'fresh-git-graph',version:options.version||version})).toString('base64')}
   }
   const restart=()=>updater(storage,()=>options.busy?null:()=>{},run,get)
   return {commands,state,update:restart(),restart}
@@ -73,10 +75,10 @@ test('공식 Git 참조에서 main 또는 가장 높은 안정 태그의 실제 
   await assert.rejects(gitLatest(request(main+'0000',a,'wrong')))
 })
 test('안정 태그 우선, 동시 요청 차단 및 같은 버전의 후속 커밋',async()=>{
-  const f=fixture({tags:['v0.4.0-rc','v0.1.2','v0.2.0'].map(name=>({name,commit:{sha:b}}))})
+  const f=fixture({tags:['v0.4.0-rc','v0.1.2','v'+version].map(name=>({name,commit:{sha:b}}))})
   const [ok,busy]=await Promise.all([f.update('install'),f.update('install')])
   assert.equal(ok.status,'done')
-  assert.equal(ok.next.tag,'v0.2.0')
+  assert.equal(ok.next.tag,'v'+version)
   assert.equal(busy.status,'busy')
   assert.equal((await f.restart()('check')).status,'latest')
 })

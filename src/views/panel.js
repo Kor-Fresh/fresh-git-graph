@@ -1,3 +1,4 @@
+import {parseDiff,pairDiff} from '../components/diff.js'
 import {language,translate} from '../utils/locale.mjs'
 import {draw,fitLanes} from '../components/lanes.js'
 import {decorate,icon} from '../components/icons.js'
@@ -341,12 +342,140 @@ async function copy(text){
     else notice(t('복사했습니다.'))
   }
 }
+const footer=$('footer'), viewer=$('footer pre')
+let expanded=false,folded=false,layoutMode='auto',diffRows,chosenHeight,drag,restoreAt
+const grip=el('div',undefined,'grip')
+grip.tabIndex=0
+grip.setAttribute('role','separator')
+grip.setAttribute('aria-orientation','horizontal')
+footer.prepend(grip)
+function sizeFooter(){
+  if(footer.hidden||expanded)return
+  const space=Math.max(0,innerHeight-$('main').getBoundingClientRect().top)
+  const min=Math.min(128,Math.floor(space*.58)),max=Math.max(min,space-92)
+  const height=Math.max(min,Math.min(max,chosenHeight??innerHeight*.39))
+  footer.style.height=height+'px'
+  for(const [k,n] of Object.entries({min,max,now:height}))grip.setAttribute('aria-value'+k,Math.round(n))
+}
+grip.onpointerdown=e=>{
+  if(e.button!==0||expanded||drag)return
+  grip.setPointerCapture(e.pointerId)
+  drag={id:e.pointerId,y:e.clientY,height:footer.offsetHeight}
+  document.body.classList.add('dragging')
+  e.preventDefault()
+}
+grip.onpointermove=e=>{
+  if(drag?.id!==e.pointerId)return
+  chosenHeight=drag.height+drag.y-e.clientY
+  sizeFooter()
+}
+grip.onpointerup=grip.onpointercancel=grip.onlostpointercapture=e=>{
+  if(drag?.id!==e.pointerId)return
+  drag=null
+  chosenHeight=footer.offsetHeight
+  if(grip.hasPointerCapture(e.pointerId))grip.releasePointerCapture(e.pointerId)
+  document.body.classList.remove('dragging')
+}
+grip.onkeydown=e=>{
+  if(!['ArrowUp','ArrowDown'].includes(e.key))return
+  e.preventDefault()
+  chosenHeight=footer.offsetHeight+(e.key==='ArrowUp'?24:-24)
+  sizeFooter()
+}
+function renderDiff(anchor){
+  const split=layoutMode==='split'||(layoutMode==='auto'&&expanded&&viewer.clientWidth>=620)
+  const pairs=split?pairDiff(diffRows):diffRows.map(row=>[row])
+  const panes=Array.from({length:split?2:1},()=>el('div',undefined,'code-pane'))
+  const digits=Math.max(2,...diffRows.map(r=>String(Math.max(r.old??0,r.next??0)).length))
+  viewer.style.setProperty('--digits',digits+'ch')
+  for(const [side,pane] of panes.entries()){
+    pane.tabIndex=0
+    pane.setAttribute('aria-label',split?(side?t('변경 후'):t('변경 전')):t('통합 보기'))
+    const body=el('div',undefined,'code-body')
+    pane.append(body)
+    const addLine=(r,row,changed=false)=>{
+      const line=el('div',undefined,'code-line '+(r?.kind||'gap')+(changed?' changed':''))
+      line.source=row
+      const nums=el('span',undefined,'numbers')
+      for(const n of split?[side?r?.next:r?.old]:[r?.old,r?.next])nums.append(el('span',n??''))
+      const code=(split&&(r?.old||r?.next))?r.line.slice(1):r?.line
+      line.append(nums,el('span',code??'','code-text'))
+      body.append(line)
+    }
+    for(const pair of pairs){
+      const r=pair[side],row=pair[0]||pair[1]
+      addLine(r,row,split&&pair[0]?.kind==='del'&&pair[1]?.kind==='add')
+      if(pair.some(item=>item?.note))addLine(r?.note?{line:r.note,kind:'meta'}:null,row)
+    }
+    if(split)pane.onscroll=()=>{const other=panes[1-side];if(other.scrollTop!==pane.scrollTop)other.scrollTop=pane.scrollTop}
+  }
+  viewer.className='diff-view'+(split?' split':'')
+  viewer.replaceChildren(...panes)
+  if(anchor){
+    const index=pairs.findIndex(pair=>pair.includes(diffRows[anchor.index]))
+    const target=pairs[index]
+    const source=target?.[0]||target?.[1]
+    for(const [i,pane] of panes.entries()){
+      const pos=Array.from(pane.firstChild.children).findIndex(node=>node.source===source)
+      pane.scrollTop=pos<0?anchor.top:pos*20+anchor.top%20
+      pane.scrollLeft=anchor.left[i]??anchor.left[0]
+    }
+  }
+}
+function position(){
+  const pane=viewer.querySelector('.code-pane')
+  if(pane&&diffRows)return {index:diffRows.indexOf(pane.firstChild.children[Math.floor(pane.scrollTop/20)]?.source),top:pane.scrollTop,left:Array.from(viewer.children,p=>p.scrollLeft)}
+}
+function refreshLayout(){
+  const restoring=!expanded&&footer.classList.contains('expanded')&&restoreAt
+  const anchor=restoring||position()
+  footer.classList.toggle('expanded',expanded)
+  $('nav').hidden=folded&&!!$('#diff-tools')
+  sizeFooter()
+  const shouldSplit=layoutMode==='split'||(layoutMode==='auto'&&expanded&&viewer.clientWidth>=620)
+  if(diffRows&&(restoring||viewer.classList.contains('split')!==shouldSplit))renderDiff(anchor)
+  for(const b of $('#diff-tools')?.children||[]){
+    const [key,glyph]=b.config()
+    b.title=key
+    b.setAttribute('aria-label',key)
+    b.replaceChildren(icon(glyph))
+    if(b.mode)b.setAttribute('aria-pressed',String(layoutMode===b.mode))
+  }
+}
+window.addEventListener('resize',refreshLayout)
+function toolsForDiff(){
+  grip.setAttribute('aria-label',t('비교 창 높이'))
+  const tools=el('div')
+  tools.id='diff-tools'
+  const add=(config,fn,mode)=>{
+    const b=button('',()=>{fn();refreshLayout()})
+    b.config=config
+    b.mode=mode
+    tools.append(b)
+  }
+  add(()=>[folded?t('파일 목록 펼치기'):t('파일 목록 접기'),'tree'],()=>{folded=!folded})
+  for(const [mode,title,glyph] of [['auto',t('자동'),'settings'],['unified',t('통합 보기'),'unified'],['split',t('좌우 비교'),'split']])
+    add(()=>[title,glyph],()=>{layoutMode=mode},mode)
+  add(()=>expanded?[t('복원'),'restore']:[t('확대'),'expand'],()=>{
+    if(!expanded)restoreAt=position()
+    expanded=!expanded
+  })
+  $('#caption').append(tools)
+  refreshLayout()
+}
 function output(title,text){
+  diffRows=null
+  restoreAt=null
+  viewer.className=''
+  expanded=false
+  footer.classList.remove('expanded')
+  $('nav').hidden=false
   close()
   $('footer').hidden=false
   $('#caption').replaceChildren(el('span',title),button(t('닫기'),()=>{$('footer').hidden=true}))
   $('nav').replaceChildren()
   $('pre').textContent=text
+  sizeFooter()
 }
 async function detail(row,mode,b){
   selected=row
@@ -360,7 +489,9 @@ async function detail(row,mode,b){
   if(n!==requestNo)return
   output(title,data.length?'':t('변경 파일 없음'))
   $('#caption').append(button(t('작업 ⋯'),e=>commitMenu(e,row)))
-  let latest
+  if(mode!=='tree'&&data.length)toolsForDiff()
+  const positions=new Map()
+  let latest,displayed
   for(const file of data){
     const item=button(file,async()=>{
       latest=file
@@ -368,11 +499,18 @@ async function detail(row,mode,b){
       if(n!==requestNo||latest!==file)return
       $('nav .active')?.classList.remove('active')
       item.className='active'
-      const pre=$('pre')
-      pre.replaceChildren()
-      if(mode==='tree'||result.data.length>200000) pre.textContent=result.data
-      else for(const line of result.data.split('\n')) pre.append(el('div',line||' ',line.startsWith('+')?'add':line.startsWith('-')?'del':line.startsWith('@@')?'hunk':''))
-      pre.scrollTop=0
+      if(displayed)positions.set(displayed,position())
+      restoreAt=null
+      displayed=file
+      if(mode==='tree'||result.data.replace(/\n$/,'').split('\n',12001).length>12000){
+        diffRows=null
+        viewer.className=''
+        viewer.textContent=result.data
+        viewer.scrollTop=0
+      }else{
+        diffRows=parseDiff(result.data)
+        renderDiff(positions.get(file))
+      }
     })
     $('nav').append(item)
   }

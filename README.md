@@ -6,6 +6,14 @@ Open **Git Graph** in Orca to explore the active local repository. Hover a line 
 
 ![Git Graph running in Orca with a local demo repository](docs/images/git-graph-en.png)
 
+## Compare changes in 0.3.0
+
+Select a commit, then a file. **Unified view** shows the old and new line numbers together. **Side by side** puts the old file on the left and the new file on the right. Both panes scroll vertically together. Blue marks paired changes, red marks deletions and green marks additions.
+
+Drag the upper divider to resize the panel. **Collapse file list** gives the diff more space. **Expand** fills the panel and **Restore** returns to the previous view. **Auto** uses side by side only when expanded with at least 620 px available for code. Diffs over 12,000 lines (including headers) appear as plain text without line numbers. Each Git command has a 4 MiB output limit.
+
+![Expanded side-by-side diff in a sample repository (Korean UI)](docs/images/diff.png)
+
 ## Install and open
 
 Use Orca Desktop 1.4.247 or later with Git on your PATH. Install directly from [GitHub](https://github.com/Kor-Fresh/fresh-git-graph).
@@ -25,6 +33,8 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 - **storage:own** stores the language, automatic update choice and last attempted update SHA.
 
 ## Updates and local installation
+
+On the official GitHub install, turning on automatic updates also checks immediately. The plugin attempts each eligible commit automatically once. If an attempt fails, use **Update now** to retry. For a folder install, refresh the source folder first, then run `orca plugin update kor-fresh.fresh-git-graph`.
 
 **Upgrading from 0.1.0 on GitHub?** Run `orca plugin install Kor-Fresh/fresh-git-graph` once to get the updater. From 0.2.0 onward, the plugin compares commit IDs as well as versions. A later commit can be installed even if the version number is unchanged. Leave automatic updates off if you need to keep a specific commit.
 

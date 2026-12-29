@@ -1,4 +1,13 @@
 export const messages={
+  "비교 창 높이":["Diff panel height","比较面板高度"],
+  "변경 전":["Before","更改前"],
+  "변경 후":["After","更改后"],
+  "통합 보기":["Unified view","统一视图"],
+  "좌우 비교":["Side by side","并排比较"],
+  "파일 목록 접기":["Collapse file list","折叠文件列表"],
+  "파일 목록 펼치기":["Expand file list","展开文件列表"],
+  "복원":["Restore","还原"],
+  "확대":["Expand","放大"],
   "조회 불가":["Unavailable","无法查询"],
   "저장된 조회 결과":["Cached result","缓存结果"],
   "다시 확인 가능":["Retry after","可重试时间"],
