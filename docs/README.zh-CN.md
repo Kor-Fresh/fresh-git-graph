@@ -26,7 +26,7 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 
 ## 更新与本地安装
 
-运行 `orca plugin update kor-fresh.fresh-git-graph` 更新插件。如需再次批准，请先检查权限。从 GitHub 安装时优先选择最新的 `vX.Y.Z` 标签，没有标签时使用默认分支，并锁定解析出的提交。按分支安装时，更新会获取该分支的最新提交。指定提交安装时将保持该提交不变。
+运行 `orca plugin update kor-fresh.fresh-git-graph` 检查更新。从 GitHub 安装时优先选择最新的 `vX.Y.Z` 标签，没有标签时会锁定默认分支的提交。如果显示 `pinned`，请重新运行 `orca plugin install Kor-Fresh/fresh-git-graph` 获取最新版本。如需再次批准，请先检查权限。打开本地 Git 工作区即可查看提交图。
 
 也可以在插件根目录运行以下命令并按相同步骤批准本地安装。更新时会再次复制该目录。
 

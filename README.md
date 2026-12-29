@@ -26,7 +26,7 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 
 ## Updates and local installation
 
-Run `orca plugin update kor-fresh.fresh-git-graph` to update. Review any new approval prompt before proceeding. GitHub installation selects the newest `vX.Y.Z` tag, falling back to the default branch, and pins the resolved commit. Branch installs update to that branch’s latest commit. Explicit commit pins stay fixed.
+Run `orca plugin update kor-fresh.fresh-git-graph` to check for updates. GitHub installation prefers the latest `vX.Y.Z` tag and otherwise resolves the default branch to a commit. If the result is `pinned`, repeat `orca plugin install Kor-Fresh/fresh-git-graph` to fetch the latest version. Review any new approval request. Open a local Git workspace to see its graph.
 
 For a local installation, run the following from the plugin root and follow the same approval steps. Updates copy the folder again.
 

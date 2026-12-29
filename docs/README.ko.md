@@ -26,7 +26,7 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 
 ## 업데이트와 로컬 설치
 
-`orca plugin update kor-fresh.fresh-git-graph`로 업데이트합니다. 새 승인 요청이 나오면 권한을 다시 확인하세요. GitHub 설치 시 최신 `vX.Y.Z` 태그를 선택하고, 태그가 없으면 기본 브랜치를 사용해 해당 커밋으로 고정합니다. 브랜치로 설치하면 업데이트할 때 그 브랜치의 최신 커밋을 가져옵니다. 커밋을 직접 지정한 경우에는 고정된 상태를 유지합니다.
+`orca plugin update kor-fresh.fresh-git-graph`로 업데이트를 확인합니다. GitHub 설치 시 최신 `vX.Y.Z` 태그를 우선하며, 태그가 없으면 기본 브랜치의 커밋으로 고정됩니다. `pinned`가 표시되면 `orca plugin install Kor-Fresh/fresh-git-graph`를 다시 실행해 최신 버전을 받으세요. 새 승인 요청이 나오면 권한을 다시 확인하세요. 로컬 Git 작업공간을 열면 해당 그래프가 표시됩니다.
 
 로컬 설치를 원하면 플러그인 루트에서 아래 명령을 실행하고 같은 승인 절차를 따르세요. 업데이트 시 해당 폴더를 다시 복사합니다.
 
