@@ -43,15 +43,15 @@ export async function repository(orca) {
 
 export async function snapshot({git, id}) {
   const [raw, branch, dir, status, trees, url] = await Promise.all([
-    git('for-each-ref','--sort=-committerdate','--format=%(refname)%09%(objectname)%09%(*objectname)%09%(upstream:short)%09%(symref)','refs/heads','refs/remotes','refs/tags'),
+    git('for-each-ref','--sort=-committerdate','--format=%(refname)%09%(objectname)%09%(*objectname)%09%(upstream:short)%09%(symref)%09%(upstream)','refs/heads','refs/remotes','refs/tags'),
     git('branch','--show-current'), git('rev-parse','--absolute-git-dir'),
     git('status','--porcelain=v1','-z','--untracked-files=normal','--ignore-submodules=none'),
     git('worktree','list','--porcelain','-z'), git('remote','get-url','origin').catch(()=>'')
   ])
   const refs = lines(raw).flatMap(line => {
-    const [key,oid,peeled,upstream,sym] = line.split('\t')
+    const [key,oid,peeled,upstream,sym,tracking] = line.split('\t')
     const [,kind,...parts] = key.split('/')
-    return sym ? [] : [{key,kind,name:parts.join('/'),oid:peeled||oid,upstream:upstream||''}]
+    return sym ? [] : [{key,kind,name:parts.join('/'),oid:peeled||oid,upstream:upstream||'',tracking}]
   })
   const current = branch.trimEnd()
   const head = current ? refs.find(r=>r.key==='refs/heads/'+current)?.oid || '' :
@@ -72,6 +72,27 @@ export async function snapshot({git, id}) {
   return {id, current, head, refs, github, op, staged, unstaged, dirty:!!status,
     busy:trees.split('\0').filter(x=>x.startsWith('branch ')).map(x=>x.slice(7)),
     stamp:digest([id,raw,head,current,op,status,index,trees,url])}
+}
+
+// 커밋별 호출 없이 두 팁의 도달 집합을 구한다. 잘린 집합의 부재는 근거로 삼지 않는다.
+export async function trackingRows({git},s,filter,rows){
+  const selected=s.refs.find(r=>r.key===(filter||'refs/heads/'+s.current))
+  const locals=selected?.kind==='remotes'?s.refs.filter(r=>r.tracking===selected.key):[selected]
+  const local=locals.find(r=>r?.key==='refs/heads/'+s.current)||(locals.length===1?locals[0]:null)
+  if(local?.kind!=='heads')return
+  const remote=s.refs.find(r=>r.kind==='remotes'&&r.key===local.tracking)
+  if(!remote)return
+  const list=async oid=>new Set(lines(await git('rev-list','--max-count=60000',oid,'--')))
+  const [a,b]=await Promise.all([list(local.oid),list(remote.oid)])
+  const diff=a.size===60000||b.size===60000?
+    new Set(lines(await git('rev-list','--left-right','--max-count=60000',local.oid+'...'+remote.oid,'--'))):null
+  for(const row of rows){
+    const l=a.has(row.oid),r=b.has(row.oid)
+    if(l&&r)row.sync='both'
+    else if((l&&b.size<60000)||diff?.has('<'+row.oid))row.sync='local'
+    else if((r&&a.size<60000)||diff?.has('>'+row.oid))row.sync='remote'
+  }
+  return {local:local.name,remote:remote.name}
 }
 
 export async function log({git}, s, filter='', path='') {

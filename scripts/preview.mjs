@@ -11,7 +11,7 @@ const html=read('views/index.html').replace('<link rel="stylesheet" href="style.
 const rows=['로그 필터 개선','브랜치 검색 추가','파일 비교 화면 수정','Merge feature/search','작성자 필터 구현','한글 경로 테스트','프로젝트 설정'].map((title,i)=>({
   oid:'abcde'+i,parents:([[1],[2],[3],[4,5],[6],[6],[]])[i].map(j=>'abcde'+j),title,author:'Demo',time:1798508110-i*2400
 }))
-const refs=['main','feature/search','origin/main'].map((name,i)=>({name,key:name,kind:i===2?'remotes':'heads',oid:rows[[0,4,2][i]].oid}))
+const refs=['main','feature/search','origin/main'].map((name,i)=>({name,key:(i===2?'refs/remotes/':'refs/heads/')+name,kind:i===2?'remotes':'heads',oid:rows[[0,4,2][i]].oid}))
 refs[0].upstream='origin/main'
 const mock=`const orca={locale:"ko-KR",storage:{async get(){return null},async set(){}},on(){},plugin:{async request(_,q){return q.type==='load'?${JSON.stringify({rows,refs,head:rows[0].oid,current:'main'})}:{data:q.file?'@@ -1 +1 @@\\n-before\\n+after':['src/panel.js']}}}};`
 const checks=`
@@ -29,6 +29,17 @@ setTimeout(()=>{
     if(popup.hidden || !popup.querySelector('input'))return
     close()
   }
+  for(const lang of ['en','zh','ko']){
+    preference=lang
+    localize()
+    render()
+    if(graph.querySelector('.head-badge strong')?.textContent!=='main')return
+    state.current=''
+    render()
+    if(graph.querySelector('.head-badge.detached')?.title!==t('분리된 HEAD'))return
+    state.current='main'
+  }
+  render()
   const first=document.querySelector('.row')
   const dot=graph.children[1].querySelector('circle')
   dot.dispatchEvent(new Event('pointerenter'))

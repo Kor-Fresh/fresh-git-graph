@@ -99,3 +99,27 @@ nav button.active{background:#314e78}
 #refresh{padding:5px}
 @media(max-width:850px){header{flex-wrap:wrap}#filters{order:5;width:100%;justify-content:space-between}}
 @media(max-width:500px){#all span{display:none}#branches{max-width:27%}#query{min-width:72px}header{gap:2px}}
+
+#popup [role=tablist]{display:flex}
+#popup [role=tab][aria-selected=false]{color:#b7c2d1;border-color:transparent}
+#popup :is([role=tab],.updates button){display:flex;align-items:center;gap:7px;justify-content:center}
+#popup :is([role=tab],.updates button) svg,.row .head-badge svg{stroke:currentColor;stroke-width:2.4;fill:none;width:15px;height:15px;flex:none}
+.updates{padding:5px 8px;line-height:1.6}
+.updates>div,.updates button{margin:6px 0}
+.updates strong{float:right;color:#aad3ff}
+#popup .updates [role=switch]{justify-content:space-between;padding:6px 0}
+.updates [role=switch]:after{content:'';width:32px;height:18px;border-radius:10px;background:radial-gradient(circle at 9px,#fff 5px,transparent 6px),#616977}
+.updates [aria-checked=true]:after{background:radial-gradient(circle at 23px,#fff 5px,transparent 6px),#2974cc}
+.updates button:not([role]){background:#285a99;padding:7px}
+.updates small{color:#b5c3d3;font-size:12px}
+.updates code{display:block;user-select:text;overflow-wrap:anywhere}
+.row .refs:has(.head-badge){display:flex;align-items:center;gap:6px;max-width:31%;min-width:0}
+.head-badge{display:inline-flex;gap:3px;align-items:center;background:#113f39;color:#a2ffdb;border:1px solid #50b599;border-radius:5px;padding:0 5px;min-width:0;max-width:100%;flex:0 0 auto}
+.head-badge.detached{background:#49371f;border-color:#cc9c43;color:#ffe0a4}
+.head-badge strong,.other-refs{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.row .sync{font:700 15px/18px "Segoe UI",sans-serif;flex:none;text-align:center;width:16px;border-radius:4px}
+.sync.local{color:#86edbd;background:#174238}
+.sync.remote{color:#9fcbff;background:#203f69}
+.row .sync.both{color:#9ba8ba;font-size:13px}
+@container(max-width:420px){.row{gap:5px}.row .refs:has(.head-badge){max-width:35%}.head-badge{gap:1px;padding:0 2px}}

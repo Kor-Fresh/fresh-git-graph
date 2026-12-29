@@ -171,14 +171,34 @@ function render(){
   matches.forEach((row,i)=>{
     const {oid,title,author,time}=row
     const date=new Date(time*1000)
-    const labels=(refs.get(oid)||[]).map(r=>(r.kind==='tags'?'◇ ':'⑂ ')+r.name).join(' · ')
+    const names=refs.get(oid)||[]
+    const branch=oid===state.head&&state.current&&names.find(r=>r.key==='refs/heads/'+state.current)
+    const detached=oid===state.head&&!state.current
+    const labels=names.filter(r=>r!==branch).map(r=>(r.kind==='tags'?'◇ ':r.kind==='remotes'?'☁ ':'⑂ ')+r.name).join(' · ')
     const stamp=date.toLocaleString('sv-SE').slice(0,16)
     count++
     const b=button('',()=>detail(row,'commit',b))
-    b.className='row'+(labels?' tip':'')
-    b.title=oid+' · '+title+' · '+author+' · '+stamp+' '+labels
-    b.append(images[i],el('span',(oid===state.head?'● ':'')+title,'title'),el('span',labels,'refs'),
+    const refsCell=el('span',undefined,'refs')
+    if(branch||detached){
+      const badge=el('span',undefined,'head-badge'+(detached?' detached':''))
+      badge.title=branch?t('현재 브랜치')+' · '+branch.name:t('분리된 HEAD')
+      badge.setAttribute('aria-label',badge.title)
+      badge.append(icon(branch?'check':'info'),el('strong',branch?branch.name:t('분리된 HEAD')))
+      refsCell.append(badge)
+    }
+    if(labels)refsCell.append(el('span',labels,'other-refs'))
+    refsCell.title=[refsCell.firstElementChild?.title,labels].filter(Boolean).join(' · ')
+    b.className='row'+(refsCell.childElementCount?' tip':'')
+    b.title=oid+' · '+title+' · '+author+' · '+stamp+' '+refsCell.title
+    b.append(images[i],el('span',title,'title'),refsCell,
       el('span',author,'author'),el('time',stamp),el('small',oid.slice(0,8)))
+    if(row.sync&&state.tracking){
+      const label={local:t('로컬에만 있음'),remote:t('원격에만 있음'),both:t('양쪽 공통')}[row.sync]
+      const marker=el('span',{local:'↑',remote:'↓',both:'='}[row.sync],'sync '+row.sync)
+      marker.title=label+' · '+state.tracking.local+' ↔ '+state.tracking.remote+' · '+t('마지막으로 가져온 원격 추적 정보 기준')
+      marker.setAttribute('aria-label',marker.title)
+      b.insertBefore(marker,refsCell)
+    }
     b.oncontextmenu=e=>{e.preventDefault();commitMenu(e,row)}
     graph.append(b)
   })
@@ -188,7 +208,8 @@ function render(){
     $('#'+id).classList.toggle('active',!!value)
     $('#'+id).title=value
   }
-  notice([scope||t('전체'),user,fromDate&&t('시작 ')+fromDate,toDate&&t('종료 ')+toDate,filePath,count+' / '+state.rows.length+t(' 커밋'),state.rows.length===400?t('최근 400개'):'',
+  $('#notice').title=state.tracking?t('마지막으로 가져온 원격 추적 정보 기준'):''
+  notice([scope||t('전체'),state.tracking&&state.tracking.local+' ↔ '+state.tracking.remote,user,fromDate&&t('시작 ')+fromDate,toDate&&t('종료 ')+toDate,filePath,count+' / '+state.rows.length+t(' 커밋'),state.rows.length===400?t('최근 400개'):'',
     state.op|| (state.dirty?t('변경 있음'):t('작업 트리 깨끗함')),count!==state.rows.length?t('필터 결과'):''].filter(Boolean).join('  ·  '))
 }
 graph.addEventListener('scroll',()=>{
@@ -526,7 +547,65 @@ $('#settings').onclick=e=>{
   const tab=button(t('언어'),()=>popup.querySelector('[role=radio]')?.focus())
   tab.setAttribute('role','tab')
   tab.setAttribute('aria-selected','true')
-  tabs.append(tab)
+  const updates=button(t('업데이트'),()=>selectTab(true))
+  updates.setAttribute('role','tab')
+  updates.setAttribute('aria-selected','false')
+  updates.prepend(icon('refresh'))
+  tabs.append(tab,updates)
+  const box=el('div',undefined,'updates')
+  box.hidden=true
+  const toggle=button(t('자동 업데이트'),async()=>{
+    const enabled=toggle.getAttribute('aria-checked')!=='true'
+    toggle.disabled=true
+    try{
+      await orca.storage.set('autoUpdate',enabled)
+      toggle.setAttribute('aria-checked',String(enabled))
+      if(enabled)await refresh('auto')
+    }catch{status.textContent=t('설정을 저장하지 못했습니다.')}
+    finally{toggle.disabled=false}
+  })
+  toggle.setAttribute('role','switch')
+  toggle.setAttribute('aria-checked','false')
+  const current=el('strong','—'), latest=el('strong','—'),status=el('div')
+  status.setAttribute('role','status')
+  const run=button(t('지금 업데이트'),()=>refresh('install'))
+  run.prepend(icon('refresh'))
+  const row=(key,value)=>{
+    const line=el('div',key)
+    line.append(value)
+    return line
+  }
+  box.append(row(t('현재 버전'),current),row(t('최신 버전'),latest),toggle,
+    el('small',t('패널 시작 시 및 6시간마다 공식 GitHub를 확인합니다.')),run,status)
+  async function refresh(mode){
+    run.disabled=true
+    latest.textContent='—'
+    status.textContent=t('확인 중…')
+    try{
+      const data=await call('updates',{mode})
+      current.textContent=data.version+(data.current?' · '+data.current.slice(0,8):'')
+      if(data.local){run.title=t('지금 확인');labelIcon(run,'refresh',run.title)}
+      if(data.next)latest.textContent=data.next.version+' · '+data.next.tag+' · '+data.next.sha.slice(0,8)
+      status.textContent=({local:t('공식 Git 설치만 업데이트합니다. 로컬 설치는 조회만 가능합니다.'),
+        blocked:t('버전 또는 이력이 달라 업데이트를 중단했습니다.'),latest:t('최신 버전입니다.'),
+        available:t('업데이트할 수 있습니다.'),busy:t('작업 중입니다. 잠시 후 다시 시도하세요.'),
+        done:t('업데이트 완료'),approval:t('터미널에서 실행 후 새 권한을 검토하세요.')})[data.status]||t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')
+      if(data.command)status.append(el('code',data.command))
+    }catch{status.textContent=t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')}
+    finally{run.disabled=false;placeMenus()}
+  }
+  async function selectTab(on){
+    tab.setAttribute('aria-selected',String(!on))
+    updates.setAttribute('aria-selected',String(on))
+    box.hidden=!on
+    list.hidden=on
+    placeMenus()
+    if(on&&!run.disabled){
+      toggle.setAttribute('aria-checked',String(await orca.storage.get('autoUpdate')===true))
+      await refresh('check')
+    }
+  }
+  tab.onclick=safe(()=>selectTab(false))
   const list=el('div')
   list.setAttribute('role','radiogroup')
   list.setAttribute('aria-label',t('언어'))
@@ -543,7 +622,7 @@ $('#settings').onclick=e=>{
     if(key===preference)option.prepend(icon('check'))
     list.append(option)
   }
-  popup.append(heading,tabs,list)
+  popup.append(heading,tabs,list,box)
   popup.anchor={x:innerWidth,y:$('#settings').getBoundingClientRect().bottom}
   placeMenus()
   list.querySelector('[aria-checked=true]').focus()
@@ -555,7 +634,11 @@ safe(async()=>{
     if(Object.hasOwn(languageNames,saved))preference=saved
   }catch{failed=true}
   localize()
+  const poll=async()=>{try{if(await orca.storage.get('autoUpdate')===true)await call('updates',{mode:'auto'})}catch{}}
   orca.on('workspace.changed',safe(resetFilters))
-  await load()
+  try{await load()}finally{
+    poll()
+    setInterval(poll,6*60*60*1000)
+  }
   if(failed)notice(t('언어 설정 읽기 실패'),true)
 })()

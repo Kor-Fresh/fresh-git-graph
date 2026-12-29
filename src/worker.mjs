@@ -1,13 +1,26 @@
+import {updater} from './utils/update.mjs'
 import {t,requestLocale} from './utils/request-locale.mjs'
 import { randomUUID } from 'node:crypto'
-import { repository, snapshot, log, inspect, plan, requireValid, githubChecks, verifyAccount } from './utils/git.mjs'
+import { repository, snapshot, log, trackingRows, inspect, plan, requireValid, githubChecks, verifyAccount } from './utils/git.mjs'
 
 export default function activate(orca) {
   let pending, writing=false
+  let active=0, updating=false
+  const update=updater(orca.storage,()=>{
+    if(active||writing||pending?.expires>Date.now())return null
+    updating=true
+    return ()=>{updating=false}
+  })
   const visible = new Map()
   orca.panels.handle('graph', input => requestLocale.run(input.lang,async()=>{
+    if(input.type==='updates'&&['info','check','auto','install'].includes(input.mode)){
+      const result=await update(input.mode)
+      if(input.mode==='auto')console.info('Git Graph auto',result.status||'off')
+      return result
+    }
+    active++
     try {
-      requireValid(!writing,t('다른 작업이 진행 중입니다.'))
+      requireValid(!updating&&!writing,t('다른 작업이 진행 중입니다.'))
       const repo = await repository(orca)
       const {type,stamp,oid} = input
       if(type==='apply') {
@@ -34,7 +47,8 @@ export default function activate(orca) {
         const rows = await log(repo,s,input.filter,input.path)
         visible.set(s.stamp,new Set([...rows,...s.refs].map(r=>r.oid)))
         if(visible.size>8) visible.delete(visible.keys().next().value)
-        return {...s,rows}
+        const tracking=await trackingRows(repo,s,input.filter,rows).catch(()=>null)
+        return {...s,rows,tracking}
       }
       requireValid(stamp===s.stamp,t('저장소가 변경되었습니다. 새로 고침하세요.'))
       requireValid(visible.get(stamp)?.has(oid) || (type==='prepare' && ['commit','abort'].includes(input.action)))
@@ -45,5 +59,6 @@ export default function activate(orca) {
       pending = {token,input,stamp,expires:Date.now()+60000}
       return {token,summary,command:input.action==='checks'?'gh api · pulls / check-runs':'git '+args.map(a=>JSON.stringify(a)).join(' '),path:repo.root}
     } catch(error) { return {error:error.message} }
+    finally {active--}
   }))
 }

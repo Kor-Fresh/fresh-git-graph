@@ -1,0 +1,51 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {updater} from '../src/utils/update.mjs'
+const a='a'.repeat(40),b='b'.repeat(40)
+function fixture(options={}){
+  const state={autoUpdate:options.auto}
+  const storage={get:k=>state[k],set:(k,v)=>{state[k]=v}}
+  const commands=[]
+  const source={kind:options.local?'local-path':'git',url:options.url||'https://github.com/Kor-Fresh/fresh-git-graph',resolvedCommit:options.sha||a}
+  const run=async args=>{
+    if(args[0]==='list')return {plugins:[{pluginKey:'kor-fresh.fresh-git-graph',version:'0.2.0',source}]}
+    commands.push(args)
+    if(options.approval)return 'approval'
+    source.resolvedCommit=b
+  }
+  const get=async path=>{
+    if(options.offline)throw Error()
+    if(path.startsWith('tags'))return options.tags||[]
+    if(path==='commits/main')return {sha:b}
+    if(path.startsWith('compare/'))return {status:options.history||'ahead'}
+    assert.equal(path,'contents/orca-plugin.json?ref='+b)
+    return {content:Buffer.from(JSON.stringify({publisher:'kor-fresh',id:'fresh-git-graph',version:options.version||'0.2.0'})).toString('base64')}
+  }
+  const restart=()=>updater(storage,()=>options.busy?null:()=>{},run,get)
+  return {commands,state,update:restart(),restart}
+}
+test('출처와 버전, 이력, 오프라인, Git 잠금 보호',async()=>{
+  for(const [options,status] of [[{local:true},'local'],[{url:'https://example.invalid'},'local'],[{sha:b},'latest'],
+    [{offline:true},'failed'],[{version:'0.1.0'},'blocked'],[{history:'diverged'},'blocked'],[{busy:true},'busy']]){
+    const f=fixture(options)
+    assert.equal((await f.update('install')).status,status)
+    assert.equal(f.commands.length,0)
+  }
+})
+test('자동 기본 꺼짐, 재시작 후 중복 방지와 승인 미우회',async()=>{
+  const f=fixture({approval:true})
+  await f.update('auto')
+  assert.equal(f.commands.length,0)
+  f.state.autoUpdate=true
+  assert.equal((await f.restart()('auto')).status,'approval')
+  await f.restart()('auto')
+  assert.deepEqual(f.commands,[['install','Kor-Fresh/fresh-git-graph@'+b]])
+})
+test('안정 태그 우선, 동시 요청 차단 및 같은 버전의 후속 커밋',async()=>{
+  const f=fixture({tags:['v0.4.0-rc','v0.1.2','v0.2.0'].map(name=>({name,commit:{sha:b}}))})
+  const [ok,busy]=await Promise.all([f.update('install'),f.update('install')])
+  assert.equal(ok.status,'done')
+  assert.equal(ok.next.tag,'v0.2.0')
+  assert.equal(busy.status,'busy')
+  assert.equal((await f.restart()('check')).status,'latest')
+})
