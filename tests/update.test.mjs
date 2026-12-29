@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {updater,github} from '../src/utils/update.mjs'
+import {updater,github,gitLatest} from '../src/utils/update.mjs'
 const a='a'.repeat(40),b='b'.repeat(40)
 function fixture(options={}){
   const state={autoUpdate:options.auto}
@@ -56,6 +56,21 @@ test('GitHub 제한 해제 전에는 반복 요청하지 않는다',async t=>{
   await assert.rejects(github('tags'),/rate-limit/)
   await assert.rejects(github('tags'),/rate-limit/)
   assert.equal(fetch.mock.callCount(),1)
+})
+test('공식 Git 참조에서 main 또는 가장 높은 안정 태그의 실제 커밋만 조회한다',async()=>{
+  const packet=s=>(s.length+4).toString(16).padStart(4,'0')+s
+  const main=packet(a+' refs/heads/main\n')
+  const tags=packet(a+' refs/tags/v0.2.0\n')+packet(b+' refs/tags/v0.2.0^{}\n')+packet(a+' refs/tags/v1.0.0-rc\n')
+  const request=(body,sha,id='fresh-git-graph')=>async(url,options)=>{
+    assert.equal(options.redirect,'error')
+    if(url.includes('info/refs'))return new Response(body,{headers:{'content-type':'application/x-git-upload-pack-advertisement'}})
+    assert.equal(url,'https://raw.githubusercontent.com/Kor-Fresh/fresh-git-graph/'+sha+'/orca-plugin.json')
+    return Response.json({publisher:'kor-fresh',id,version:'0.2.0'})
+  }
+  assert.equal((await gitLatest(request(main+'0000',a))).tag,'main')
+  assert.equal((await gitLatest(request(main+tags+'0000',b))).sha,b)
+  await assert.rejects(gitLatest(request(main,a)))
+  await assert.rejects(gitLatest(request(main+'0000',a,'wrong')))
 })
 test('안정 태그 우선, 동시 요청 차단 및 같은 버전의 후속 커밋',async()=>{
   const f=fixture({tags:['v0.4.0-rc','v0.1.2','v0.2.0'].map(name=>({name,commit:{sha:b}}))})

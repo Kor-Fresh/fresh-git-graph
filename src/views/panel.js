@@ -579,20 +579,22 @@ $('#settings').onclick=e=>{
     el('small',t('패널 시작 시 및 6시간마다 공식 GitHub를 확인합니다.')),run,status)
   async function refresh(mode){
     run.disabled=true
-    latest.textContent='—'
+    latest.textContent=t('확인 중…')
     status.textContent=t('확인 중…')
     try{
       const data=await call('updates',{mode})
       current.textContent=data.version+(data.current?' · '+data.current.slice(0,8):'')
       if(data.local){run.title=t('지금 확인');labelIcon(run,'refresh',run.title)}
-      if(data.next)latest.textContent=data.next.version+' · '+data.next.tag+' · '+data.next.sha.slice(0,8)
+      latest.textContent=data.next?data.next.version+' · '+data.next.tag+' · '+data.next.sha.slice(0,8):t('조회 불가')
       status.textContent=({local:t('공식 Git 설치만 업데이트합니다. 로컬 설치는 조회만 가능합니다.'),
         blocked:t('버전 또는 이력이 달라 업데이트를 중단했습니다.'),latest:t('최신 버전입니다.'),
         available:t('업데이트할 수 있습니다.'),busy:t('작업 중입니다. 잠시 후 다시 시도하세요.'),
         limited:t('GitHub 조회 한도에 도달했습니다. 잠시 후 다시 확인하세요.'),
         done:t('업데이트 완료'),approval:t('터미널에서 실행 후 새 권한을 검토하세요.')})[data.status]||t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')
+      if(data.cached)status.prepend(el('strong',t('저장된 조회 결과')))
+      if(data.retryAt)status.append(el('div',t('다시 확인 가능')+' · '+new Date(data.retryAt).toLocaleTimeString(document.documentElement.lang)))
       if(data.command)status.append(el('code',data.command))
-    }catch{status.textContent=t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')}
+    }catch{latest.textContent=t('조회 불가');status.textContent=t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')}
     finally{run.disabled=false;placeMenus()}
   }
   async function selectTab(on){

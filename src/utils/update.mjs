@@ -27,6 +27,40 @@ export async function github(path){
   if(!response.ok)throw Error()
   return response.json()
 }
+function release(manifest,sha,tag){
+  if(manifest.publisher+'.'+manifest.id!==key||!stable.test(manifest.version)||
+    (tag&&tag!=='v'+manifest.version))throw Error()
+  return {sha,version:manifest.version,tag:tag||'main'}
+}
+
+// 공개 Git 스마트 HTTP의 길이 접두어를 검증하고 완전한 참조 목록만 사용한다.
+export async function gitLatest(request=fetch){
+  const options=()=>({redirect:'error',signal:AbortSignal.timeout(7000)})
+  const response=await request('https://github.com/'+repo+'.git/info/refs?service=git-upload-pack',options())
+  if(!response.ok||response.headers.get('content-type')!=='application/x-git-upload-pack-advertisement')throw Error()
+  const data=Buffer.from(await response.arrayBuffer())
+  const refs=new Map()
+  let ended=false
+  for(let i=0;i<data.length;){
+    const prefix=data.toString('utf8',i,i+4)
+    if(!/^[0-9a-f]{4}$/.test(prefix))throw Error()
+    const n=parseInt(prefix,16)
+    if(!n){i+=4;ended=i===data.length;continue}
+    if(n<5||i+n>data.length)throw Error()
+    const [oid,ref]=data.toString('utf8',i+4,i+n).split('\0')[0].trimEnd().split(' ')
+    if(hash.test(oid)&&ref)refs.set(ref,oid)
+    i+=n
+  }
+  if(!ended)throw Error()
+  const tag=[...refs.keys()].filter(k=>k.startsWith('refs/tags/v')&&stable.test(k.slice(11)))
+    .sort((a,b)=>compare(b.slice(11),a.slice(11)))[0]
+  const sha=tag?(refs.get(tag+'^{}')||refs.get(tag)):refs.get('refs/heads/main')
+  if(!hash.test(sha))throw Error()
+  const raw=await request('https://raw.githubusercontent.com/'+repo+'/'+sha+'/orca-plugin.json',options())
+  if(!raw.ok)throw Error()
+  return release(await raw.json(),sha,tag?.slice(10))
+}
+
 export async function latest(get=github){
   const tags=await get('tags?per_page=100')
   if(!Array.isArray(tags)||tags.length>=100)throw Error()
@@ -36,9 +70,7 @@ export async function latest(get=github){
   if(!hash.test(sha))throw Error()
   const data=await get('contents/orca-plugin.json?ref='+sha)
   const manifest=JSON.parse(Buffer.from(data.content,'base64'))
-  if(manifest.publisher+'.'+manifest.id!==key||!stable.test(manifest.version)||
-    (tag&&tag.name!=='v'+manifest.version))throw Error()
-  return {sha,version:manifest.version,tag:tag?.name||'main'}
+  return release(manifest,sha,tag?.name)
 }
 
 // 설치 경로에서 호스트 프로필을 확인하고 다른 환경으로의 연결을 차단한다.
@@ -79,7 +111,11 @@ export function updater(storage,lock,run=cli,get=github){
       if(mode==='auto'&&await storage.get('autoUpdate')!==true)return info
       // 설정 탭을 다시 열 때만 직전 조회를 재사용한다. 실제 설치 전에는 항상 새로 확인한다.
       const reuse=mode==='check'&&cached?.expires>Date.now()
-      const next=info.next=reuse?cached.next:await latest(get)
+      const next=info.next=reuse?cached.next:await latest(get).catch(async error=>{
+        if(get!==github||error.message!=='rate-limit')throw error
+        try{return await gitLatest()}catch{throw error}
+      })
+      if(reuse)info.cached=true
       if(!reuse)cached={next,expires:Date.now()+300000}
       if(!p)return {...info,status:'failed'}
       if(info.local)return {...info,status:'local'}
@@ -105,7 +141,11 @@ export function updater(storage,lock,run=cli,get=github){
       const after=await installed()
       if(!official(after)||after.source.resolvedCommit!==next.sha)throw Error()
       return {...info,status:'done'}
-    }catch(error){return {...info,status:error.message==='rate-limit'?'limited':'failed'}}
+    }catch(error){
+      if(!info.next&&cached){info.next=cached.next;info.cached=true}
+      if(error.message==='rate-limit')return {...info,status:'limited',retryAt}
+      return {...info,status:'failed'}
+    }
     finally{unlock?.();busy=false}
   }
 }

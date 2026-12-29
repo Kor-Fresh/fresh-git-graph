@@ -1,4 +1,7 @@
 export const messages={
+  "조회 불가":["Unavailable","无法查询"],
+  "저장된 조회 결과":["Cached result","缓存结果"],
+  "다시 확인 가능":["Retry after","可重试时间"],
   "GitHub 조회 한도에 도달했습니다. 잠시 후 다시 확인하세요.":["GitHub rate limit reached. Check again later.","已达到 GitHub 查询上限，请稍后重试。"],
   "지금 확인":["Check now","立即检查"],
   "로컬에만 있음":["Local only","仅本地"],
