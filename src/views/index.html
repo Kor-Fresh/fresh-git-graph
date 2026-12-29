@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Git Graph</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <button id="branches">⑂ 브랜치 ▾</button>
+  <input id="query" type="search" placeholder="텍스트 또는 해시">
+  <div id="filters">
+    <button id="byBranch">브랜치 ▾</button><button id="byUser">사용자 ▾</button>
+    <button id="byDate">날짜 ▾</button><button id="byPath">경로 ▾</button>
+
+  </div>
+  <button id="abort" hidden>중단</button>
+  <button id="all" title="필터 모두 초기화">초기화</button>
+  <button id="refresh" title="새로 고침">↻</button>
+  <button id="settings" title="설정"></button>
+</header>
+<div id="notice" role="status"></div>
+<main>
+  <aside><input id="filter" type="search" placeholder="브랜치 또는 태그"><div id="tree"></div></aside>
+  <section id="graph"></section>
+</main>
+<footer hidden><div id="caption"></div><div id="details"><nav></nav><pre></pre></div></footer>
+<div id="popup" hidden></div>
+<dialog aria-labelledby="heading" aria-describedby="message">
+  <h3 id="heading"></h3>
+  <section><p id="message"></p><pre></pre><input><p id="warning"></p></section>
+  <div><button id="cancel" autofocus>취소</button><button id="ok">확인</button></div>
+</dialog>
+<script type="module" src="panel.js"></script>
+</html>

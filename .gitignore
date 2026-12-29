@@ -1,0 +1,11 @@
+node_modules/
+.orca/
+output/*
+!output/.gitkeep
+docs/HANDOFF.md
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12

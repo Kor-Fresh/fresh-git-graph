@@ -1,0 +1,33 @@
+{
+  "manifestVersion": 2,
+  "id": "fresh-git-graph",
+  "publisher": "kor-fresh",
+  "name": "Git Graph",
+  "version": "0.1.0",
+  "description": "Git history, branches and file diffs for the active workspace",
+  "engines": {
+    "orca": ">=1.4.247"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "fresh-git-graph",
+        "title": "Git Graph",
+        "icon": "blocks",
+        "entry": "src/views/index.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

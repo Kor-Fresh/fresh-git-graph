@@ -1,0 +1,561 @@
+import {language,translate} from '../utils/locale.mjs'
+import {draw,fitLanes} from '../components/lanes.js'
+import {decorate,icon} from '../components/icons.js'
+let preference='auto'
+const systemLanguage=()=>language('auto',orca.locale||navigator.language)
+const t=key=>translate(key,language(preference,orca.locale||navigator.language))
+const $=s=>document.querySelector(s)
+const popup=$('#popup'), dialog=$('dialog'), graph=$('#graph')
+let state, selected, scope='', generation=0, requestNo=0
+let user='',fromDate='',toDate='',filePath=''
+const el=(tag,label,cls='')=>{
+  const node=document.createElement(tag)
+  if(label!==undefined) node.textContent=label
+  node.className=cls
+  return node
+}
+function notice(text,error=false){
+  if(text.includes('not a git repository'))text=t('Git 저장소가 있는 작업공간을 선택하세요.')
+  $('#notice').replaceChildren(icon(error?'warning':text.endsWith('…')?'refresh':'info'),el('span',text))
+  $('#notice').className=error?'error':''
+}
+function labelIcon(node,type,text){
+  node.replaceChildren(icon(type),el('span',text))
+}
+function localize(){
+  document.documentElement.lang=language(preference,orca.locale||navigator.language)
+  for(const [id,glyph,key] of [
+    ['byBranch','branch','브랜치'],['byUser','user','사용자'],['byDate','date','날짜'],['byPath','tree','경로'],
+    ['all','reset','초기화'],['abort','cancel','중단'],['cancel','cancel','취소']]){
+    labelIcon($('#'+id),glyph,t(key)+(id.startsWith('by')?' ▾':''))
+  }
+  for(const [id,key] of [['refresh','새로 고침'],['settings','설정'],['all','필터 모두 초기화']]){
+    const node=$('#'+id)
+    if(id!=='all')node.replaceChildren(icon(id))
+    node.title=t(key)
+    node.setAttribute('aria-label',t(key))
+  }
+  for(const [selector,key] of [['#query','텍스트 또는 해시'],['#filter','브랜치 또는 태그']]){
+    $(selector).placeholder=t(key)
+    $(selector).setAttribute('aria-label',t(key))
+  }
+  for(const [selector,key] of [['nav','변경 파일'],['#graph','커밋 그래프'],['#tree','브랜치 목록'],['footer pre','파일 차이']]){
+    $(selector).setAttribute('aria-label',t(key))
+  }
+}
+let menuTimer
+const menus=[popup]
+function collapse(level=0){
+  clearTimeout(menuTimer)
+  for(const child of menus.splice(level+1)){popupObserver.unobserve(child);child.remove()}
+  menus[level]?.querySelectorAll('.open').forEach(item=>item.classList.remove('open'))
+}
+function close(){collapse();popup.hidden=true}
+function sub(label,children){return [label,undefined,undefined,children]}
+// 모든 메뉴를 문서 바로 아래에 두고 실측값으로 가시 영역 안에 맞춘다.
+function placeMenus(){
+  if(popup.hidden)return
+  const w=Math.min(innerWidth,window.visualViewport?.width||innerWidth)
+  const h=Math.min(innerHeight,window.visualViewport?.height||innerHeight)
+  const margin=10, bottom=h>600?40:margin
+  for(const [i,menu] of menus.entries()){
+    menu.style.maxHeight=Math.max(40,h-margin-bottom)+'px'
+    menu.style.maxWidth=Math.max(40,w-2*margin)+'px'
+    const size=menu.getBoundingClientRect()
+    let {x,y}=popup.anchor
+    if(i){
+      const parent=menus[i-1],box=menu.anchor.getBoundingClientRect()
+      const right=box.right+4,left=box.left-size.width-4
+      const preferLeft=parent.dataset.direction==='left'||right+size.width>w-margin
+      x=preferLeft&&left>=margin?left:right
+      y=box.top-5
+      menu.dataset.direction=x<box.left?'left':'right'
+    }
+    menu.style.left=Math.max(margin,Math.min(x,w-size.width-margin))+'px'
+    menu.style.top=Math.max(margin,Math.min(y,h-size.height-bottom))+'px'
+  }
+}
+const popupObserver=new ResizeObserver(placeMenus)
+popupObserver.observe(popup)
+function attachMenu(parent,b,children){
+  decorate(b,children)
+  if(b.disabled){b.tabIndex=-1;return}
+  const open=()=>{
+    clearTimeout(menuTimer)
+    const depth=menus.indexOf(parent)
+    if(depth<0||!b.isConnected||popup.hidden)return
+    if(b.classList.contains('open'))return
+    collapse(depth)
+    if(!children)return
+    const child=el('div',undefined,'submenu')
+    menus.push(child)
+    document.body.append(child)
+    b.classList.add('open')
+    fillMenu(child,children())
+    child.anchor=b
+    placeMenus()
+    popupObserver.observe(child)
+  }
+  if(children){
+    b.setAttribute('aria-haspopup','menu')
+    b.onclick=open
+  }
+  b.onpointerenter=()=>{
+    clearTimeout(menuTimer)
+    menuTimer=setTimeout(open,parent.querySelector('.open')?320:130)
+  }
+  b.onpointerleave=()=>clearTimeout(menuTimer)
+}
+function fillMenu(parent,items){
+  parent.onpointerenter=()=>clearTimeout(menuTimer)
+  parent.onscroll=()=>collapse(menus.indexOf(parent))
+  parent.replaceChildren(...items.map(item=>{
+    if(!item)return el('hr')
+    const [label,action,reason,children]=item
+    const b=button(label,action,reason)
+    attachMenu(parent,b,children)
+    return b
+  }))
+}
+window.addEventListener('resize',placeMenus)
+window.visualViewport?.addEventListener('resize',placeMenus)
+function safe(fn){
+  return async e=>{
+    try{await fn(e)}catch(error){notice(error.message,true)}
+  }
+}
+function button(label,fn,reason){
+  const b=el('button',label)
+  b.disabled=!!reason
+  if(reason)b.setAttribute("aria-description",reason)
+  b.title=reason||label
+  if(!reason)b.onclick=safe(fn)
+  return b
+}
+async function call(type,data={}){
+  const result=await orca.plugin.request('graph',{type,lang:document.documentElement.lang,stamp:state?.stamp||'',...data},{timeoutMs:45000})
+  if(result.error) throw Error(result.error)
+  return result
+}
+async function load(filter=''){
+  const id=++generation
+  ++requestNo
+  close()
+  dialog.close()
+  state=null
+  selected=null
+  graph.replaceChildren()
+  $('#tree').replaceChildren()
+  $('footer').hidden=true
+  $('#abort').hidden=true
+  $('#branches').textContent=t('⑂ 브랜치 ▾')
+  notice(t('저장소 확인 중…'))
+  const data=await call('load',{filter,path:filePath})
+  if(id!==generation) return
+  state=data
+  scope=filter
+  labelIcon($('#branches'),'branch',(state.current||'HEAD')+' ▾')
+  $('#abort').hidden=!state.op
+  tree($('#tree'),$('#filter').value)
+  render()
+}
+function render(){
+  if(!state) return
+  const q=$('#query').value.toLowerCase()
+  const refs=new Map()
+  for(const r of state.refs) refs.set(r.oid,[...(refs.get(r.oid)||[]),r])
+  graph.replaceChildren()
+  const matches=filterRows(state.rows,q,user,fromDate,toDate)
+  const images=draw(matches)
+  let count=0
+  matches.forEach((row,i)=>{
+    const {oid,title,author,time}=row
+    const date=new Date(time*1000)
+    const labels=(refs.get(oid)||[]).map(r=>(r.kind==='tags'?'◇ ':'⑂ ')+r.name).join(' · ')
+    const stamp=date.toLocaleString('sv-SE').slice(0,16)
+    count++
+    const b=button('',()=>detail(row,'commit',b))
+    b.className='row'+(labels?' tip':'')
+    b.title=oid+' · '+title+' · '+author+' · '+stamp+' '+labels
+    b.append(images[i],el('span',(oid===state.head?'● ':'')+title,'title'),el('span',labels,'refs'),
+      el('span',author,'author'),el('time',stamp),el('small',oid.slice(0,8)))
+    b.oncontextmenu=e=>{e.preventDefault();commitMenu(e,row)}
+    graph.append(b)
+  })
+  if(!count)graph.append(el('p',state.rows.length?t('조건에 맞는 커밋이 없습니다. 필터를 변경하세요.'):t('표시할 커밋이 없습니다.'),'empty'))
+  fitLanes(graph)
+  for(const [id,value] of [['byBranch',scope],['byUser',user],['byDate',[fromDate,toDate].filter(Boolean).join(' ~ ')],['byPath',filePath]]){
+    $('#'+id).classList.toggle('active',!!value)
+    $('#'+id).title=value
+  }
+  notice([scope||t('전체'),user,fromDate&&t('시작 ')+fromDate,toDate&&t('종료 ')+toDate,filePath,count+' / '+state.rows.length+t(' 커밋'),state.rows.length===400?t('최근 400개'):'',
+    state.op|| (state.dirty?t('변경 있음'):t('작업 트리 깨끗함')),count!==state.rows.length?t('필터 결과'):''].filter(Boolean).join('  ·  '))
+}
+graph.addEventListener('scroll',()=>{
+  graph.querySelectorAll('.lit').forEach(piece=>piece.classList.remove('lit'))
+  fitLanes(graph)
+},{passive:true})
+new ResizeObserver(()=>fitLanes(graph)).observe(graph)
+function tree(root,q,menu=false){
+  root.replaceChildren()
+  const matches=state.refs.filter(r=>r.name.toLowerCase().includes(q.toLowerCase()))
+  const headButton=button(t('HEAD (현재 브랜치)'),()=>load(state.refs.find(r=>r.key==='refs/heads/'+state.current)?.key))
+  decorate(headButton,false,'commit')
+  root.append(headButton)
+  function folder(parent,label,open){
+    const d=el('details')
+    d.append(el('summary',label))
+    d.open=open
+    parent.append(d)
+    return d
+  }
+  for(const [kind,title] of [['recent',t('최근')],['heads',t('로컬')],['remotes',t('원격')],['tags',t('태그')]]){
+    const items=kind==='recent'?matches.filter(r=>r.kind==='heads').slice(0,5):matches.filter(r=>r.kind===kind)
+    if(!items.length) continue
+    const top=folder(root,title,true), dirs=new Map()
+    for(const r of items){
+      let parent=top, path=''
+      const parts=r.name.split('/'), leaf=parts.pop()
+      for(const part of parts){
+        path+='/'+part
+        if(!dirs.has(path)) dirs.set(path,folder(parent,'▱ '+part,!!q||kind==='recent'||parent===top&&kind==='remotes'))
+        parent=dirs.get(path)
+      }
+      const b=button(leaf+(r.upstream?'   '+r.upstream:''),
+        e=>menu?branchMenu(e,r):load(r.key))
+      if(menu)attachMenu(popup,b,()=>branchItems(r))
+      else decorate(b,false,r.kind==='tags'?'tag':r.kind==='heads'&&state.current===r.name?'checks':'branch')
+      b.title=r.name+' · '+r.oid
+      if(scope===r.key)b.classList.add('active')
+      b.oncontextmenu=e=>{e.preventDefault();branchMenu(e,r)}
+      parent.append(b)
+    }
+  }
+}
+function show(e,items){
+  collapse()
+  fillMenu(popup,items)
+  popup.hidden=false
+  popup.scrollTop=0
+  popup.anchor={x:e.clientX,y:e.clientY}
+  placeMenus()
+}
+const operations=()=>({
+  switch:[t('체크아웃'),'switch'],detach:[t('리비전 체크아웃'),'switch'],branch:[t('브랜치 만들기'),'add'],
+  tag:[t('태그 만들기'),'tag'],worktree:[t('워크트리 만들기'),'worktree'],commit:[t('커밋'),'commit'],
+  pick:[t('체리픽'),'pick'],merge:[t('병합'),'merge'],squash:[t('스쿼시 병합'),'squash'],revert:[t('되돌리기'),'revert'],
+  checks:[t('PR · CI 조회'),'checks',t('GitHub에 저장소와 커밋 정보를 전송합니다.')],
+  rebase:[t('리베이스'),'rebase',t('현재 브랜치의 커밋 이력을 다시 작성합니다.')],
+  pullMerge:[t('풀 후 병합'),'pull'],pullRebase:[t('풀 후 리베이스'),'pull',t('원격 변경을 받으면 로컬 이력이 바뀔 수 있습니다.')],
+  push:[t('푸시'),'push',t('선택한 커밋과 이전 이력을 원격 저장소에 전송합니다.')],
+  delete:[t('브랜치 삭제'),'delete',t('브랜치 이름과 해당 참조를 삭제합니다.')],
+  drop:[t('커밋 삭제'),'delete',t('이 커밋을 제외하고 이후 이력을 다시 작성합니다.')],
+  soft:[t('Soft 재설정'),'reset',t('현재 브랜치 위치를 바꾸고 스테이징은 유지합니다.')],
+  mixed:[t('Mixed 재설정'),'reset',t('현재 브랜치 위치를 바꾸고 스테이징을 해제합니다.')],
+  undo:[t('커밋 취소'),'undo',t('마지막 커밋을 이력에서 제거하고 변경을 스테이징합니다.')],
+  amend:[t('메시지 수정'),'edit',t('최신 커밋의 해시가 변경됩니다.')],
+  abort:[t('작업 중단'),'cancel',t('충돌 해결 중 편집한 내용이 사라질 수 있습니다.')]
+})
+function ask(title,text,label,initial='',action='',details=''){
+  const previous=document.activeElement
+  const [verb,glyph,warning]=operations()[action]||[label?t('다음'):t('확인'),label?'edit':'check']
+
+  close()
+  labelIcon($('#heading'),warning?'warning':glyph,title)
+  $('#message').textContent=text
+  dialog.querySelector('pre').textContent=details
+  dialog.querySelector('pre').hidden=!details
+  $('#warning').textContent=warning||''
+  dialog.classList.toggle('danger',!!warning)
+  const input=dialog.querySelector('input')
+  input.hidden=!label
+  input.placeholder=label||''
+  input.value=initial
+  input.setAttribute('aria-label',label||t('입력'))
+  labelIcon($('#ok'),glyph,verb)
+  dialog.returnValue=''
+  dialog.showModal()
+  if(label)input.focus()
+  else $('#cancel').focus()
+  return new Promise(resolve=>{dialog.onclose=()=>{
+    const target=previous?.isConnected&&previous.offsetParent?previous:$('#branches')
+    target.focus({preventScroll:true})
+    resolve(dialog.returnValue==='ok'?input.value:null)
+  }})
+}
+$('#cancel').onclick=()=>dialog.close()
+$('#ok').onclick=()=>dialog.close('ok')
+function change(action,row,label){
+  return async()=>{
+    const stamp=state.stamp
+    const value=label?await ask(label,row?.name||row?.title||'',label,['commit','amend'].includes(action)?'feat:: ':''):''
+    if(value===null||stamp!==state?.stamp)return
+    close()
+    const ticket=await call('prepare',{action,oid:row?.oid||'',key:row?.key||'',value})
+    if(stamp!==state?.stamp)return
+    const external=action==='checks'
+    const details=t('현재  ')+(state.current||'HEAD')+' · '+state.head+t('\n저장소  ')+ticket.path+'\n\n'+ticket.command
+    if(await ask(operations()[action][0]+t(' 확인'),ticket.summary,null,'',action,details)===null)return
+    notice(t('실행 중…'))
+    if(external){
+      const {checks}=await call('apply',{token:ticket.token})
+      if(stamp===state?.stamp){output('PR · CI · '+row.oid.slice(0,9),checks);notice(t('GitHub 조회 완료'))}
+      return
+    }
+    try{await call('apply',{token:ticket.token})}finally{await load()}
+    notice(t('Git 작업 완료 · ')+ticket.summary)
+  }
+}
+async function copy(text){
+  close()
+  try{await navigator.clipboard.writeText(text);notice(t('복사했습니다.'))}
+  catch{
+    const input=el('textarea')
+    input.value=text
+    document.body.append(input)
+    input.select()
+    const copied=document.execCommand('copy')
+    input.remove()
+    if(!copied) output(t('직접 선택하여 복사'),text)
+    else notice(t('복사했습니다.'))
+  }
+}
+function output(title,text){
+  close()
+  $('footer').hidden=false
+  $('#caption').replaceChildren(el('span',title),button(t('닫기'),()=>{$('footer').hidden=true}))
+  $('nav').replaceChildren()
+  $('pre').textContent=text
+}
+async function detail(row,mode,b){
+  selected=row
+  const n=++requestNo
+  $('.selected')?.classList.remove('selected')
+  b?.classList.add('selected')
+  const {oid}=row
+  const title=oid.slice(0,9)+' · '+({tree:t('리비전 파일'),compare:t('선택 → HEAD'),work:t('선택 → 작업 트리'),commit:row.title})[mode]
+  output(title,t('불러오는 중…'))
+  const {data}=await call('inspect',{oid,mode})
+  if(n!==requestNo)return
+  output(title,data.length?'':t('변경 파일 없음'))
+  $('#caption').append(button(t('작업 ⋯'),e=>commitMenu(e,row)))
+  let latest
+  for(const file of data){
+    const item=button(file,async()=>{
+      latest=file
+      const result=await call('inspect',{oid,file,mode:mode==='tree'?'blob':mode})
+      if(n!==requestNo||latest!==file)return
+      $('nav .active')?.classList.remove('active')
+      item.className='active'
+      const pre=$('pre')
+      pre.replaceChildren()
+      if(mode==='tree'||result.data.length>200000) pre.textContent=result.data
+      else for(const line of result.data.split('\n')) pre.append(el('div',line||' ',line.startsWith('+')?'add':line.startsWith('-')?'del':line.startsWith('@@')?'hunk':''))
+      pre.scrollTop=0
+    })
+    $('nav').append(item)
+  }
+  if(mode!=='tree') $('nav button')?.click()
+}
+const interactive=()=>t('대화형 편집기와 충돌 복구가 필요한 작업입니다. 터미널을 이용하세요.')
+function createItems(row){
+  return [[t('새 브랜치…'),change('branch',row,t('브랜치 이름'))],[t('새 태그…'),change('tag',row,t('태그 이름'))],
+    [t('새 워크트리…'),change('worktree',row,t('새 워크트리의 브랜치 이름'))]]
+}
+function branchMenu(e,r){show(e,branchItems(r))}
+function branchItems(r){
+  const tracking=state.refs.find(item=>item.kind==='remotes'&&item.name===r.upstream)
+  const current=state.current||'HEAD', name=r.name
+  const other=r.kind!=='heads'?t('로컬 브랜치에서만 가능합니다.'):name===current?t('현재 브랜치입니다.'):''
+  return [
+    [t('로그 보기 · ')+name,()=>load(r.key)],
+    [r.kind==='heads'?t('체크아웃 → ')+name:t('리비전 체크아웃 → ')+name,change(r.kind==='heads'?'switch':'detach',r),r.kind==='heads'?other:''],
+    ...createItems(r),null,
+    [name+' → '+current+t(' 비교'),()=>detail(r,'compare')],[name+t(' → 작업 트리 차이'),()=>detail(r,'work')],
+    [current+' → '+name+t(' 위로 리베이스'),change('rebase',r)],
+    [name+' → '+current+t(' 병합'),change('merge',r)],[name+' → '+current+t(' 스쿼시 병합'),change('squash',r)],
+    [t('체크아웃 후 ')+current+t(' 위로 리베이스'),null,t('체크아웃 후 원래 브랜치 메뉴에서 리베이스하세요.')],
+    null,...pullItems(r),
+    ...(tracking?[sub(t('추적된 브랜치 ')+tracking.name,()=>branchItems(tracking))]:[]),
+    [t('로컬 브랜치 삭제…'),change('delete',r),other]
+  ]
+}
+function pullItems(r){
+  const remote=r?.kind==='remotes'?r:state.refs.find(item=>item.kind==='remotes'&&item.name===r?.upstream)
+  const reason=state.github&&remote?.name.startsWith('origin/')?'':t('GitHub origin의 원격 브랜치를 선택하세요.')
+  return [[t('풀 · ')+state.current+' → '+(remote?.name||t('원격'))+t(' 위로 리베이스'),change('pullRebase',remote),reason],
+    [t('풀 · ')+(remote?.name||t('원격'))+' → '+state.current+t(' 병합'),change('pullMerge',remote),reason]]
+}
+function branchPopup(e){
+  if(!state)return
+  const head={oid:state.head}
+  show(e,[sub(t('프로젝트 업데이트 · 풀 방식'),()=>pullItems(state.refs.find(r=>r.key==='refs/heads/'+state.current))),
+    [t('커밋 · 스테이징된 변경…'),change('commit',head,t('커밋 메시지'))],[t('푸시…'),change('push',head)],null,...createItems(head),
+    [t('태그 또는 리비전 체크아웃…'),async()=>{
+      const q=await ask(t('체크아웃'),t('로드된 커밋 또는 태그'),t('해시 또는 태그 이름'))
+      if(!q)return
+      const items=state.refs.filter(r=>r.kind==='tags'&&r.name===q)
+      const rows=items.length?items:state.rows.filter(r=>r.oid.startsWith(q))
+      if(rows.length!==1)throw Error(t('하나의 대상만 지정하세요.'))
+      await change('detach',rows[0])()
+    }],null])
+  const search=el('input'), result=el('div')
+  search.placeholder=t('브랜치 검색 및 액션')
+  popup.prepend(search)
+  popup.append(result)
+  popup.anchor={x:10,y:36}
+  placeMenus()
+  search.oninput=()=>{collapse();tree(result,search.value,true)}
+  search.oninput()
+  search.focus()
+}
+function commitMenu(e,row){
+  const {oid}=row, tip=oid===state.head?'':t('현재 HEAD에서만 가능합니다.')
+  const parent=state.rows.find(r=>r.oid===row.parents?.[0])
+  const child=state.rows.find(r=>r.parents.includes(oid))
+  function jump(r){
+    $('#query').value=''
+    user=fromDate=toDate=''
+    render()
+    const b=graph.children[state.rows.indexOf(r)]
+    b.scrollIntoView({block:'center'})
+    return detail(r,'commit',b)
+  }
+  show(e,[[t('리비전 번호 복사'),()=>copy(oid)],[t('에이전트 컨텍스트 복사'),()=>copy([oid,row.title||row.name,row.author].join(' '))],
+    [t('패치 생성…'),async()=>{
+      const {data}=await call('inspect',{mode:'patch',oid})
+      if(!data)throw Error(t('패치를 만들 수 없는 커밋입니다.'))
+      output(t('패치 미리 보기'),data)
+      $('#caption').append(button(t('파일 저장'),()=>orca.files.saveAs({suggestedName:oid.slice(0,9)+'.patch',data})))
+    }],[t('체리픽')+' → '+(state.current||'HEAD'),change('pick',row)],null,
+    [t('리비전 체크아웃'),change('detach',row)],[t('리비전에서 저장소 탐색'),()=>detail(row,'tree')],
+    [t('선택 → HEAD 비교'),()=>detail(row,'compare')],[t('선택 → 작업 트리 차이'),()=>detail(row,'work')],null,
+    sub(t('현재 브랜치를 여기로 재설정'),()=>[[t('Soft · 스테이징 유지'),change('soft',row)],[t('Mixed · 스테이징 해제'),change('mixed',row)]]),
+    [t('커밋 되돌리기 (Revert)'),change('revert',row)],[t('커밋 실행 취소'),change('undo',row),tip],
+    [t('커밋 메시지 편집…'),change('amend',row,t('커밋 메시지')),tip],
+    [t('스쿼시 병합 → 현재 브랜치'),change('squash',row)],
+    [t('커밋 삭제 (Drop)'),change('drop',row)],[t('여기부터 대화형 리베이스'),null,interactive()],
+    [t('여기까지 푸시'),change('push',row)],null,
+    ...state.refs.filter(r=>r.oid===oid).map(r=>sub(t('브랜치 · 태그  ')+r.name,()=>branchItems(r))),
+    ...createItems(row),null,
+    [t('하위 커밋으로 이동'),()=>jump(child),child?'':t('로드된 하위 커밋 없음')],
+    [t('상위 커밋으로 이동'),()=>jump(parent),parent?'':t('로드된 상위 커밋 없음')],
+    [t('브라우저에서 보기 ↗'),()=>orca.shell.openExternal(state.github+'/commit/'+oid),state.github?'':t('GitHub origin이 필요합니다.')],
+    [t('PR · CI 상태 조회…'),change('checks',row),state.github?'':t('GitHub origin이 필요합니다.')]
+  ])
+}
+document.addEventListener('pointerdown',e=>{if(!menus.some(menu=>menu.contains(e.target)))close()})
+document.addEventListener('keydown',e=>{if(e.key==='Escape') close()})
+$('#filter').oninput=e=>{if(state) tree($('#tree'),e.target.value)}
+$('#query').oninput=render
+function resetFilters(){
+  $('#query').value=$('#filter').value=user=fromDate=toDate=filePath=''
+  return load()
+}
+function filterRows(rows,text,author,from,to){
+  return rows.filter(row=>{
+    if(author&&row.author!==author)return false
+    const day=new Date(row.time*1000).toLocaleDateString('sv-SE')
+    if((from&&day<from)||(to&&day>to))return false
+    return (row.title+' '+row.oid).toLowerCase().includes(text.toLowerCase().trim())
+  })
+}
+function choose(e,title,items,apply){
+  show(e,[])
+  const search=el('input'), result=el('div')
+  search.placeholder=title+t(' 검색')
+  popup.append(search,button(t('전체 · ')+title+t(' 해제'),()=>{close();return apply('')}),result)
+  search.oninput=()=>{
+    result.replaceChildren()
+    for(const [key,label] of items){
+      if(label.toLowerCase().includes(search.value.toLowerCase()))
+        result.append(button(label,()=>{close();return apply(key)}))
+    }
+  }
+  search.oninput()
+  search.focus()
+}
+$('#byBranch').onclick=e=>{
+  if(state)choose(e,t('브랜치'),state.refs.filter(r=>r.kind!=='tags').map(r=>[r.key,r.name]),load)
+}
+$('#byUser').onclick=e=>{
+  if(state)choose(e,t('사용자'),[...new Set(state.rows.map(r=>r.author))].sort().map(name=>[name,name]),v=>{user=v;render()})
+}
+$('#byDate').onclick=e=>{
+  show(e,[])
+  const fields=[fromDate,toDate].map((v,i)=>{
+    const label=el('label',i?t('종료일 (포함)'):t('시작일 (포함)')),input=el('input')
+    input.type='date'
+    input.value=v
+    label.append(input)
+    popup.append(label)
+    return input
+  })
+  popup.append(button(t('적용'),()=>{
+    const [a,b]=fields.map(input=>input.value)
+    if(a&&b&&a>b)throw Error(t('날짜 범위를 확인하세요.'))
+    fromDate=a
+    toDate=b
+    close()
+    render()
+  }),button(t('날짜 해제'),()=>{fromDate=toDate='';close();render()}))
+}
+$('#byPath').onclick=e=>{
+  show(e,[])
+  const input=el('input')
+  input.placeholder=t('파일 또는 폴더 · 예) src/views')
+  input.value=filePath
+  const apply=button(t('변경 파일 기준 적용'),()=>{
+    filePath=input.value.replaceAll('\\','/').replace(/\/+$/,'')
+    return load(scope)
+  })
+  input.onkeydown=event=>{if(event.key==='Enter')apply.click()}
+  popup.append(input,apply,button(t('경로 해제'),()=>{filePath='';return load(scope)}))
+  input.focus()
+}
+$('#refresh').onclick=safe(()=>load(scope))
+$('#all').onclick=safe(resetFilters)
+$('#branches').onclick=branchPopup
+$('#abort').onclick=safe(change('abort'))
+const languageNames={en:'English',ko:'한국어',zh:'简体中文'}
+$('#settings').onclick=e=>{
+  show(e,[])
+  const heading=el('h3',t('설정'))
+  const tabs=el('div')
+  tabs.setAttribute('role','tablist')
+  const tab=button(t('언어'),()=>popup.querySelector('[role=radio]')?.focus())
+  tab.setAttribute('role','tab')
+  tab.setAttribute('aria-selected','true')
+  tabs.append(tab)
+  const list=el('div')
+  list.setAttribute('role','radiogroup')
+  list.setAttribute('aria-label',t('언어'))
+  for(const [key,title] of Object.entries({auto:t('자동')+' · '+languageNames[systemLanguage()],...languageNames})){
+    const option=button(title,async()=>{
+      try{await orca.storage.set('language',key)}
+      catch{throw Error(t('언어 설정 저장 실패'))}
+      preference=key
+      localize()
+      await load(scope)
+    })
+    option.setAttribute('role','radio')
+    option.setAttribute('aria-checked',String(key===preference))
+    if(key===preference)option.prepend(icon('check'))
+    list.append(option)
+  }
+  popup.append(heading,tabs,list)
+  popup.anchor={x:innerWidth,y:$('#settings').getBoundingClientRect().bottom}
+  placeMenus()
+  list.querySelector('[aria-checked=true]').focus()
+}
+safe(async()=>{
+  let failed=false
+  try{
+    const saved=await orca.storage.get('language')
+    if(Object.hasOwn(languageNames,saved))preference=saved
+  }catch{failed=true}
+  localize()
+  orca.on('workspace.changed',safe(resetFilters))
+  await load()
+  if(failed)notice(t('언어 설정 읽기 실패'),true)
+})()

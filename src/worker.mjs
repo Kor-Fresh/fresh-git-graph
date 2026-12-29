@@ -1,0 +1,49 @@
+import {t,requestLocale} from './utils/request-locale.mjs'
+import { randomUUID } from 'node:crypto'
+import { repository, snapshot, log, inspect, plan, requireValid, githubChecks, verifyAccount } from './utils/git.mjs'
+
+export default function activate(orca) {
+  let pending, writing=false
+  const visible = new Map()
+  orca.panels.handle('graph', input => requestLocale.run(input.lang,async()=>{
+    try {
+      requireValid(!writing,t('다른 작업이 진행 중입니다.'))
+      const repo = await repository(orca)
+      const {type,stamp,oid} = input
+      if(type==='apply') {
+        const ticket = pending
+        requireValid(ticket && input.token===ticket.token && ticket.expires>Date.now(),t('확인이 만료되었습니다.'))
+        pending = null
+        writing = true
+        try {
+          if(ticket.input.action==='push'){
+            requireValid(ticket.stamp===(await snapshot(repo)).stamp)
+            await verifyAccount()
+          }
+          const s = await snapshot(repo)
+          requireValid(ticket.stamp===s.stamp,t('작업공간이나 상태가 변경되었습니다. 다시 확인하세요.'))
+          const [,args] = await plan(repo,s,ticket.input)
+          requireValid((await repository(orca)).id===repo.id)
+          if(ticket.input.action==='checks') return {checks:await githubChecks(args)}
+          await repo.git(...args)
+          return {done:true}
+        } finally { writing=false }
+      }
+      const s = await snapshot(repo)
+      if(type==='load') {
+        const rows = await log(repo,s,input.filter,input.path)
+        visible.set(s.stamp,new Set([...rows,...s.refs].map(r=>r.oid)))
+        if(visible.size>8) visible.delete(visible.keys().next().value)
+        return {...s,rows}
+      }
+      requireValid(stamp===s.stamp,t('저장소가 변경되었습니다. 새로 고침하세요.'))
+      requireValid(visible.get(stamp)?.has(oid) || (type==='prepare' && ['commit','abort'].includes(input.action)))
+      if(type==='inspect') return {data:await inspect(repo,s,input)}
+      requireValid(type==='prepare' && !writing)
+      const [summary,args] = await plan(repo,s,input)
+      const token = randomUUID()
+      pending = {token,input,stamp,expires:Date.now()+60000}
+      return {token,summary,command:input.action==='checks'?'gh api · pulls / check-runs':'git '+args.map(a=>JSON.stringify(a)).join(' '),path:repo.root}
+    } catch(error) { return {error:error.message} }
+  }))
+}
