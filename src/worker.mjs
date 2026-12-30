@@ -12,6 +12,8 @@ export default function activate(orca) {
     return ()=>{updating=false}
   })
   const visible = new Map()
+  // 입력 초안은 워커 수명 안에서만 유지한다. 저장소 상태가 바뀌면 다시 열지 않는다.
+  const drafts=new Map()
   orca.panels.handle('graph', input => requestLocale.run(input.lang,async()=>{
     if(input.type==='updates'&&['info','check','auto','install'].includes(input.mode)){
       const result=await update(input.mode)
@@ -20,9 +22,23 @@ export default function activate(orca) {
     }
     active++
     try {
+      if(input.type==='draft'){
+        const {stamp,draft}=input
+        requireValid(typeof stamp==='string'&&/^[a-f0-9]{64}$/.test(stamp))
+        if(draft===null)drafts.delete(stamp)
+        else{
+          const {field,oid,key,value}=draft
+          requireValid(['branch','tag','worktree','commit','amend','revision','branches','byBranch','byUser','byPath','byDate'].includes(field)
+            &&[oid,key,value].every(v=>typeof v==='string'&&v.length<=4096))
+          drafts.set(stamp,{field,oid,key,value})
+          if(drafts.size>8)drafts.delete(drafts.keys().next().value)
+        }
+        return {done:true}
+      }
       requireValid(!updating&&!writing,t('다른 작업이 진행 중입니다.'))
       const repo = await repository(orca)
       const {type,stamp,oid} = input
+      if(input.repoId!==undefined)requireValid(repo.id===input.repoId)
       if(type==='apply') {
         const ticket = pending
         requireValid(ticket && input.token===ticket.token && ticket.expires>Date.now(),t('확인이 만료되었습니다.'))
@@ -49,7 +65,7 @@ export default function activate(orca) {
         visible.set(s.graphStamp,new Set([...rows,...s.refs].map(r=>r.oid)))
         if(visible.size>8) visible.delete(visible.keys().next().value)
         const tracking=await trackingRows(repo,s,input.filter,rows).catch(()=>null)
-        return {...s,rows,tracking}
+        return {...s,rows,tracking,workspaceId:repo.workspaceId,draft:drafts.get(s.stamp)??null}
       }
       requireValid(stamp===s.stamp,t('저장소가 변경되었습니다. 새로 고침하세요.'))
       if(type==='changes')return {diff:await changeDiff(repo,s,input)}

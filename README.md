@@ -6,6 +6,12 @@ Open **Git Graph** in Orca to explore the active local repository. Hover a line 
 
 ![Git Graph running in Orca with a local demo repository](docs/images/git-graph-en.png)
 
+## Resume your view in 0.5.0
+
+Return to Git Graph in the same workspace and repository after switching tabs or restarting Orca. The panel remembers your branch and search filters, selected commit, file, diff layout and scroll positions. It reads the diff from Git again. It never checks out a branch or repeats a Git action during restoration.
+
+Unsubmitted Git input stays in worker memory only. It can return while the worker is running and the repository state is unchanged. Restarting Orca discards it.
+
 ## Live changes
 
 Select **Changes** above the graph to see unstaged, staged and untracked files. Select a file to see its diff. A partially staged file appears in both groups and counts once. While visible, the panel checks local Git state every three seconds and on focus. It follows external checkouts, commits and local pushes. To see other people's pushes, run a fetch in your Git client.

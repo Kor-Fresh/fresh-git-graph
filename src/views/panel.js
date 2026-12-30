@@ -46,7 +46,7 @@ function localize(){
     $(selector).setAttribute('aria-label',t(key))
   }
 }
-let menuTimer,menuOrigin
+let menuTimer,menuOrigin,draftPopup=false
 const menus=[popup]
 function collapse(level=0){
   clearTimeout(menuTimer)
@@ -54,6 +54,7 @@ function collapse(level=0){
   menus[level]?.querySelectorAll('.open').forEach(item=>item.classList.remove('open'))
 }
 function close(){
+  if(draftPopup){editDraft();draftPopup=false}
   hideRefs()
   collapse()
   popup.hidden=true
@@ -158,14 +159,32 @@ async function call(type,data={}){
   return result
 }
 let loading=false
-async function load(filter='',path=filePath){
+async function load(filter='',path=filePath,resume=false){
   const id=++generation
   close()
   dialog.close()
   loading=true
   notice(t('저장소 확인 중…'))
   try{
-    const data=await call('load',{filter,path})
+    let data=await call('load',{filter,path})
+    if(id!==generation)return
+    let view
+    if(resume){
+      view=await readView(data.id)
+      if(id!==generation)return
+      if(view){
+        filter=data.refs.some(r=>r.key===view.scope)?view.scope:''
+        path=view.path
+        if(filter||path){
+          try{
+            const filtered=await call('load',{filter,path,repoId:data.id})
+            if(id!==generation)return
+            if(filtered.id!==data.id)return resetWorkspace()
+            data=filtered
+          }catch{filter=path='';view=null}
+        }
+      }
+    }
     if(id!==generation)return
     const same=!!state&&state.id===data.id
     if(!same)clearDetail()
@@ -173,12 +192,22 @@ async function load(filter='',path=filePath){
     state=data
     scope=filter
     filePath=path
+    const draft=data.draft
+    delete data.draft
+    if(view)applyFilters(view)
     present(same)
-    if(!footer.hidden){
-      if(localFile)showChanges()
+    if(view)await restoreView(view,id)
+    else if(!footer.hidden){
+      if(localFile)await showChanges()
       else if(selected)await detail(selected,detailMode,$('.row.selected'),true)
     }
-  }finally{if(id===generation)loading=false}
+    if(resume&&draft&&id===generation)resumeDraft(draft)
+  }finally{
+    if(id===generation){
+      loading=false
+      if(state&&!resume)saveView()
+    }
+  }
 }
 function clearDetail(){
   ++requestNo
@@ -218,6 +247,7 @@ async function syncRepository(){
       scope=filter
       present()
     }
+    saveView()
     if(footer.hidden)return
     if(localFile){
       if(localFile.path&&JSON.stringify(before.changes)===JSON.stringify(state.changes))
@@ -459,7 +489,37 @@ function ask(title,text,label,initial='',action='',details=''){
 }
 $('#cancel').onclick=()=>dialog.close()
 $('#ok').onclick=()=>dialog.close('ok')
-function change(action,row,label){
+function editDraft(field,row,value){
+  if(!state)return
+  const draft=field?{field,oid:row?.oid||'',key:row?.key||'',value}:null
+  call('draft',{draft}).catch(()=>{})
+}
+function resumeDraft({field,oid,key,value}){
+  if(['branches','byBranch','byUser','byPath','byDate'].includes(field)){
+    $('#'+field).click()
+    const inputs=popup.querySelectorAll('input')
+    const values=value.split('\n')
+    inputs.forEach((input,i)=>{input.value=values[i]||'';input.oninput?.()})
+    draftPopup=true
+    return
+  }
+  if(field==='revision')return safe(()=>revision(value))()
+  const labels={branch:'브랜치 이름',tag:'태그 이름',worktree:'새 워크트리의 브랜치 이름',commit:'커밋 메시지',amend:'커밋 메시지'}
+  const row=key?state.refs.find(r=>r.key===key&&r.oid===oid):state.rows.find(r=>r.oid===oid)||
+    (state.head===oid?{oid}:null)
+  if(row&&Object.hasOwn(labels,field))safe(change(field,row,t(labels[field]),value))()
+}
+async function draftInput(field,row,title,text,label,initial){
+  const owner=state
+  const pending=ask(title,text,label,initial)
+  const input=dialog.querySelector('input')
+  input.oninput=()=>editDraft(field,row,input.value)
+  const value=await pending
+  input.oninput=null
+  if(state===owner)editDraft()
+  return value
+}
+function change(action,row,label,draft){
   return async()=>{
     acting=true
     try{await execute()}finally{acting=false}
@@ -467,7 +527,7 @@ function change(action,row,label){
   async function execute(){
     const stamp=state.stamp
     const target=[row?.key||row?.title,row?.oid].filter(Boolean).join(' · ')
-    const value=label?await ask(label,target,label,['commit','amend'].includes(action)?'feat:: ':''):''
+    const value=label?await draftInput(action,row,label,target,label,draft??(['commit','amend'].includes(action)?'feat:: ':'')):''
     if(value===null||stamp!==state?.stamp)return
     close()
     const ticket=await call('prepare',{action,oid:row?.oid||'',key:row?.key||'',value})
@@ -650,17 +710,18 @@ function output(title,text,isDetail=false){
     ++requestNo
     footer.hidden=true
     localFile=null
+    saveView()
     changesButton.setAttribute('aria-pressed','false')
   }))
   $('nav').replaceChildren()
   $('pre').textContent=text
   sizeFooter()
 }
-async function detail(row,mode,b,restore=false){
-  const active=restore&&$('nav .active')?.textContent
-  const anchor=active&&position()
-  const top=restore?$('nav').scrollTop:0
-  const full=restore&&expanded
+async function detail(row,mode,b,restore=false,view){
+  const active=view?.file??(restore&&$('nav .active')?.textContent)
+  const anchor=active&&(view?.anchor??position())
+  const top=view?.nav??(restore?$('nav').scrollTop:0)
+  const full=view?.expanded??(restore&&expanded)
   b??=Array.from(graph.children).find(item=>item.dataset.oid===row.oid)
   selected=row
   detailMode=mode
@@ -670,6 +731,7 @@ async function detail(row,mode,b,restore=false){
   const {oid}=row
   const title=oid.slice(0,9)+' · '+({tree:t('리비전 파일'),compare:t('선택 → HEAD'),work:t('선택 → 작업 트리'),commit:row.title})[mode]
   if(!restore)output(title,t('불러오는 중…'),true)
+  saveView()
   let data
   try{
     data=(await call('inspect',{oid,mode})).data
@@ -699,6 +761,7 @@ async function detail(row,mode,b,restore=false){
       restoreAt=null
       displayed=file
       showDiff(result.data,positions.get(file),mode==='tree')
+      saveView()
     })
     $('nav').append(item)
     if(file===active)target=item
@@ -719,17 +782,20 @@ function showDiff(text,anchor,plain=false){
     renderDiff(anchor)
   }
 }
-function showChanges(){
+function showChanges(view){
   const nav=$('nav')
   if(!localFile){
     output(t('변경 파일'),'')
+    expanded=view?.expanded??false
     toolsForDiff()
     changesButton.setAttribute('aria-pressed','true')
   }
   ++requestNo
-  const target=state.changes.find(c=>c.path===localFile?.path&&c.kind===localFile.kind)
+  const path=view?.file??localFile?.path,kind=view?.kind??localFile?.kind
+  const target=state.changes.find(c=>c.path===path&&c.kind===kind)
     ||state.changes.find(c=>c.path===localFile?.path)
-  const top=target?nav.scrollTop:0
+  const top=target?(view?.nav??nav.scrollTop):0
+  let chosen
   nav.replaceChildren()
   if(!state.changes.length){
     localFile={}
@@ -748,6 +814,8 @@ function showChanges(){
         const n=++requestNo
         const same=localFile?.path===path&&localFile.kind===kind
         localFile=file
+        const anchor=view&&file===target?view.anchor:null
+        view=null
         nav.querySelector('.active')?.classList.remove('active')
         item.classList.add('active')
         $('#caption span').textContent=label+' · '+title
@@ -755,9 +823,10 @@ function showChanges(){
           restoreAt=null
           showDiff(t('불러오는 중…'),null,true)
         }
+        saveView()
         try{
           const {diff}=await call('changes',{path,kind})
-          if(n===requestNo)showDiff(diff,same?position():null)
+          if(n===requestNo)showDiff(diff,anchor??(same?position():null))
         }catch(error){
           if(n===requestNo)showDiff(error.message,null,true)
         }
@@ -768,11 +837,11 @@ function showChanges(){
       item.className='file'
       item.replaceChildren(el('strong',status,status==='?'?'new':status),name)
       nav.append(item)
-      if(file===target)item.click()
+      if(file===target)chosen=item
     }
   }
-  if(!target)nav.querySelector('button').click()
   nav.scrollTop=top
+  return (chosen||nav.querySelector('button')).onclick()
 }
 changesButton.onclick=()=>{if(state)showChanges()}
 const interactive=()=>t('대화형 편집기와 충돌 복구가 필요한 작업입니다. 터미널을 이용하세요.')
@@ -815,20 +884,21 @@ function pullItems(r){
   return [[refLabel('pull',t('풀 · '),target,' → ',source,t(' 위로 리베이스')),change('pullRebase',remote),reason],
     [refLabel('pull',...mergeParts(source,target,t('풀 · '))),change('pullMerge',remote),reason]]
 }
+async function revision(initial=''){
+  const q=await draftInput('revision',null,t('체크아웃'),t('로드된 커밋 또는 태그'),t('해시 또는 태그 이름'),initial)
+  if(!q)return
+  const items=state.refs.filter(r=>r.kind==='tags'&&r.name===q)
+  const rows=items.length?items:state.rows.filter(r=>r.oid.startsWith(q))
+  if(rows.length!==1)throw Error(t('하나의 대상만 지정하세요.'))
+  await change('detach',rows[0])()
+}
 function branchPopup(e){
   if(!state)return
   const head={oid:state.head}
   const [branch,tag,worktree]=createItems(head)
   show(e,[sub(t('프로젝트 업데이트 · 풀 방식'),()=>pullItems(state.refs.find(r=>r.key==='refs/heads/'+state.current))),
     [t('커밋 · 스테이징된 변경…'),change('commit',head,t('커밋 메시지'))],[t('푸시…'),change('push',head)],null,branch,worktree,
-    [t('태그 또는 리비전 체크아웃…'),async()=>{
-      const q=await ask(t('체크아웃'),t('로드된 커밋 또는 태그'),t('해시 또는 태그 이름'))
-      if(!q)return
-      const items=state.refs.filter(r=>r.kind==='tags'&&r.name===q)
-      const rows=items.length?items:state.rows.filter(r=>r.oid.startsWith(q))
-      if(rows.length!==1)throw Error(t('하나의 대상만 지정하세요.'))
-      await change('detach',rows[0])()
-    }],tag,null])
+    [t('태그 또는 리비전 체크아웃…'),()=>revision()],tag,null])
   const actions=[...popup.children]
   const search=el('input'), result=el('div')
   search.placeholder=t('브랜치 검색 및 액션')
@@ -899,15 +969,103 @@ function resetFilters(){
   $('#query').value=$('#filter').value=user=fromDate=toDate=''
   return load('','')
 }
+// 패널 하나와 작업공간·저장소 조합마다 읽기 전용 화면 정보만 보관한다.
+const viewKey=id=>'fresh-git-graph.view.v1.'+id.slice(0,40)
+const offset=n=>Number.isFinite(n)&&n>=0&&n<=1e8
+async function readView(id){
+  try{
+    await writingView
+    const v=await orca.storage.get(viewKey(id))
+    if(!v||!['scope','path','query','filter','user','from','to','oid','file','kind']
+      .every(k=>typeof v[k]==='string'&&v[k].length<=4096&&!/[\x00-\x1f]/.test(v[k])))return
+    if(!['','commit','tree','compare','work','changes'].includes(v.mode)||
+      !['auto','split','unified'].includes(v.layout)||typeof v.expanded!=='boolean'||
+      typeof v.folded!=='boolean'||![v.height,v.top,v.left,v.aside,v.nav].every(offset))return
+    const a=v.anchor
+    if(a&&(!offset(a.top)||!Array.isArray(a.left)||a.left.length<1||a.left.length>2||
+      !a.left.every(offset)||(a.index!==undefined&&!Number.isInteger(a.index))))return
+    return v
+  }catch{return}
+}
+let lastView='',scrollTimer,writingView=Promise.resolve()
+function saveView(){
+  if(!state||loading)return
+  const mode=footer.hidden?'':localFile?'changes':selected?detailMode:''
+  const view={
+    scope,path:filePath,query:$('#query').value,filter:$('#filter').value,user,from:fromDate,to:toDate,
+    oid:selected?.oid||'',mode,kind:localFile?.kind||'',
+    file:localFile?.path||(!footer.hidden&&$('nav .active')?.textContent)||'',
+    layout:layoutMode,expanded,folded,height:chosenHeight||0,
+    top:graph.scrollTop,left:graph.scrollLeft,aside:$('aside').scrollTop,nav:$('nav').scrollTop,
+    anchor:mode?position()||null:null
+  }
+  const key=viewKey(state.id),signature=key+JSON.stringify(view)
+  if(lastView===signature||signature.length>16000)return
+  lastView=signature
+  // 같은 패널의 느린 쓰기가 나중에 저장한 선택을 덮어쓰지 않게 순서를 보장한다.
+  writingView=writingView.then(()=>orca.storage.set(key,view)).catch(()=>{
+    if(lastView===signature)lastView=''
+  })
+}
+function applyFilters(v){
+  $('#query').value=v.query
+  $('#filter').value=v.filter
+  user=v.user
+  fromDate=v.from
+  toDate=v.to
+  layoutMode=v.layout
+  folded=v.folded
+  chosenHeight=v.height||undefined
+}
+async function restoreView(v,id){
+  const row=state.rows.find(r=>r.oid===v.oid)??state.refs.find(r=>r.oid===v.oid)
+  const button=Array.from(graph.children).find(b=>b.dataset.oid===v.oid)
+  if(v.mode==='changes'){
+    if(!v.file||state.changes.some(c=>c.path===v.file&&c.kind===v.kind))await showChanges(v)
+  }else if(row&&(button||['compare','work'].includes(v.mode))){
+    if(v.mode)await detail(row,v.mode,button,false,v)
+    else{selected=row;button.classList.add('selected')}
+  }
+  if(id!==generation)return
+  graph.scrollTop=v.top
+  graph.scrollLeft=v.left
+  $('aside').scrollTop=v.aside
+}
+document.addEventListener('input',e=>{
+  if(e.target.matches('#filter,#query'))saveView()
+  if(popup.contains(e.target)&&['branches','byBranch','byUser','byPath','byDate'].includes(menuOrigin?.id)){
+    draftPopup=true
+    editDraft(menuOrigin.id,null,Array.from(popup.querySelectorAll('input'),i=>i.value).join('\n'))
+  }
+})
+document.addEventListener('click',()=>queueMicrotask(saveView))
+document.addEventListener('scroll',e=>{
+  if(!e.target.matches?.('#graph,aside,nav,footer pre,.code-pane'))return
+  if(!scrollTimer){
+    saveView()
+    scrollTimer=setTimeout(()=>{scrollTimer=null;saveView()},100)
+  }
+},true)
+window.addEventListener('pagehide',saveView)
+grip.addEventListener('lostpointercapture',saveView)
+grip.addEventListener('keydown',saveView)
 function resetWorkspace(){
+  saveView()
+  clearTimeout(scrollTimer)
+  scrollTimer=null
   hideRefs()
+  scope=filePath=user=fromDate=toDate=''
+  $('#query').value=$('#filter').value=''
+  layoutMode='auto'
+  folded=expanded=false
+  chosenHeight=undefined
   state=null
   clearDetail()
   graph.replaceChildren()
   $('#tree').replaceChildren()
   $('#abort').hidden=changesButton.hidden=true
   $('#branches').textContent=t('⑂ 브랜치 ▾')
-  return resetFilters()
+  return load('','',true)
 }
 function filterRows(rows,text,author,from,to){
   return rows.filter(row=>{
@@ -1092,11 +1250,14 @@ safe(async()=>{
   }catch{failed=t('언어 설정 읽기 실패')}
   localize()
   const poll=async()=>{try{if(await orca.storage.get('autoUpdate')===true)await call('updates',{mode:'auto'})}catch{}}
-  orca.on('workspace.changed',safe(resetWorkspace))
+  orca.on('workspace.changed',safe(({context}={})=>{
+    if(context?.workspaceId&&context.workspaceId===state?.workspaceId)return
+    return resetWorkspace()
+  }))
   document.addEventListener('visibilitychange',syncRepository)
   window.addEventListener('focus',syncRepository)
   setInterval(syncRepository,3000)
-  try{await load()}finally{
+  try{await load('','',true)}finally{
     poll()
     setInterval(poll,6*60*60*1000)
   }

@@ -51,6 +51,22 @@ function fixture(t){
   return {git,add,file,call,load,apply,prepare,change,workspace,env}
 }
 
+test('입력 초안은 같은 저장소 상태에서만 복원하고 취소 시 지우며 작업 명령은 거부한다',async t=>{
+  const {call,load,add}=fixture(t)
+  const {stamp,head}=await load()
+  assert.ok((await load({repoId:'other'})).error)
+  const draft={field:'branch',oid:head,key:'',value:'demo'}
+  const save=value=>call({type:'draft',stamp,draft:value})
+  assert.ok((await save({...draft,field:'apply'})).error)
+  await save({...draft,token:'discard'})
+  assert.deepEqual((await load()).draft,draft)
+  await save(null)
+  assert.equal((await load()).draft,null)
+  await save(draft)
+  add('새 상태')
+  assert.equal((await load()).draft,null)
+})
+
 test('워커는 저장소에서 설정한 Git 작성자와 커미터를 사용한다',async t=>{
   const {git,workspace}=fixture(t)
   git('config','user.name','Demo')

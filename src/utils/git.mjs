@@ -42,7 +42,7 @@ export async function repository(orca) {
   const root = realpathSync(top)
   requireValid(root === cwd,t('저장소 루트를 작업공간으로 열어 주세요.'))
   const id = digest([w.id,root])
-  return {git, root, id, dir}
+  return {git, root, id, dir, workspaceId:w.id}
 }
 
 export async function snapshot({git, id, root, dir}) {

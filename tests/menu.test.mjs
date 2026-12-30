@@ -15,14 +15,18 @@ function bridge(){
   const special='한글-$&-$$-$1-{0}'
   refs.push({name:special,key:'refs/heads/'+special,kind:'heads',oid:rows[2].oid},
     {name:'origin/remote',key:'refs/remotes/origin/remote',kind:'remotes',oid:rows[2].oid})
-  return {patches:new Map(),locale:'ko',storage:{async get(){}},on(){},requests:[],plugin:{async request(_,q){
+  return {patches:new Map(),locale:'ko',storage:{async get(){},async set(){}},
+    on(name,fn){this[name]=fn},requests:[],plugin:{async request(_,q){
+    if(q.type==='poll')return {changed:false}
+    if(orca.scenario)return orca.scenario(q)
+    if(q.type==='draft')return {done:true}
     if(q.type==='load'&&orca.reload){orca.reload.started=true;await orca.reload.promise}
     if(q.mode==='patch'){
       const pending=Promise.withResolvers()
       orca.patches.set(q.oid,pending)
       return pending.promise
     }
-    if(q.type==='load')return {id:'sample',rows,refs,head:rows[0].oid,current:'main',changes:[],stamp:'v1'}
+    if(q.type==='load')return {id:'sample',workspaceId:'sample',rows,refs,head:rows[0].oid,current:'main',changes:[],stamp:'v1'}
     if(q.type==='inspect')return {data:[]}
     orca.requests.push(q)
     if(q.type==='prepare')return {token:'demo',summary:q.oid,path:'demo',command:q.action}
@@ -34,6 +38,12 @@ const branches=['main','feature/work-report-thursday-week','feature/meal-status-
 async function exercise(branches){
   const result={}
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
+  $('#query').value='first'
+  $('#query').dispatchEvent(new Event('input'))
+  await orca['workspace.changed']({context:{workspaceId:'sample'}})
+  result.sameWorkspace=$('#query').value
+  $('#query').value=''
+  render()
   const context=node=>node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))
   const labels=menu=>[...menu.querySelectorAll('button')].map(b=>b.textContent.trim())
   const find=pattern=>[...popup.querySelectorAll('button')].find(b=>pattern.test(b.textContent))
@@ -278,16 +288,16 @@ async function exercise(branches){
 }
 
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe'
-test('Git 메뉴 패널',{skip:!existsSync(chrome)&&'Chrome 경로를 CHROME_PATH로 지정하세요'},async t=>{
+function runPanel(t,scenario,arg,saved,draft=null){
   const dir=mkdtempSync(join(tmpdir(),'fresh-menu-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true,maxRetries:4}))
   const read=path=>readFileSync(new URL('../src/'+path,import.meta.url),'utf8')
   const code=['utils/locale.mjs','components/diff.js','components/lanes.js','components/icons.js','views/panel.js']
     .map(read).join('\n').replace(/^import.*\n/gm,'')
   const page=join(dir,'menu.html')
-  const script=`const orca=(${bridge})();\n${code}
+  const script=`const orca=(${bridge})();orca.draft=${JSON.stringify(draft)};\n${scenario===exercise?'':'(' + setupRestart + ')('+JSON.stringify(saved||[])+');'}\n${code}
     setTimeout(async()=>{
-      try{document.body.dataset.result=encodeURIComponent(JSON.stringify(await (${exercise})(${JSON.stringify(branches)})))}
+      try{document.body.dataset.result=encodeURIComponent(JSON.stringify(await (${scenario})(${JSON.stringify(arg)})))}
       catch(e){document.body.dataset.error=encodeURIComponent(e.stack)}
     },50)`
   writeFileSync(page,read('views/index.html')
@@ -295,10 +305,106 @@ test('Git 메뉴 패널',{skip:!existsSync(chrome)&&'Chrome 경로를 CHROME_PAT
     .replace('<script type="module" src="panel.js"></script>',()=>'<script type="module">'+script+'</script>'))
   const html=execFileSync(chrome,['--headless','--disable-background-networking','--no-first-run',
     '--disable-extensions','--disable-sync','--user-data-dir='+dir,'--window-size=1040,640',
-    '--virtual-time-budget=1500','--dump-dom',pathToFileURL(page).href],{encoding:'utf8',windowsHide:true,timeout:20000})
+    '--virtual-time-budget=1500','--dump-dom',pathToFileURL(page).href],{encoding:'utf8',windowsHide:true,timeout:60000})
   const encoded=html.match(/data-result="([^"]+)"/)?.[1]
   assert.ok(encoded,decodeURIComponent(html.match(/data-error="([^"]+)"/)?.[1]||'패널 초기화 실패'))
-  const r=JSON.parse(decodeURIComponent(encoded))
+  return JSON.parse(decodeURIComponent(encoded))
+}
+function setupRestart(saved){
+  orca.saved=new Map(saved)
+  orca.storage={
+    async get(k){return orca.saved.get(k)},
+    async set(k,v){orca.saved.set(k,JSON.parse(JSON.stringify(v)))}
+  }
+  orca.workspace='one'
+  orca.scenario=q=>{
+    orca.requests.push(q.type)
+    if(q.type==='draft'){orca.draft=q.draft;return {done:true}}
+    const id=orca.workspace
+    const rows=Array.from({length:45},(_,i)=>({title:'item '+i,oid:'abcd'+i,author:'Demo',time:1700000000,parents:[]}))
+    const refs=[{kind:'heads',name:'topic',key:'refs/heads/topic',oid:'abcd0'}]
+    const changes=['staged','unstaged'].map(kind=>({kind,path:'a.js',status:'M'}))
+    if(q.type==='load')return {id,workspaceId:id,rows,refs,draft:orca.draft,head:'abcd0',stamp:id,current:'main',changes}
+    const diff='@@ -1,120 +1,120 @@\n'+' sample-diff\n'.repeat(120)
+    if(q.type==='changes')return {diff}
+    if(q.type==='inspect')return {data:q.file?diff:['a.js','b.js']}
+    throw Error(q.type)
+  }
+}
+async function restartScenario(phase){
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,150))
+  const switchTo=async id=>{
+    orca.workspace=id
+    await orca['workspace.changed']({context:{workspaceId:id}})
+  }
+  if(phase==='write'){
+    await load('refs/heads/topic','src')
+    $('#query').value='item'
+    $('#filter').value='top'
+    user='Demo'
+    fromDate='2020-01-01'
+    render()
+    await graph.children[4].onclick()
+    await $('nav').children[1].onclick()
+    $('#diff-tools').children[3].click()
+    graph.scrollTop=112
+    $('.code-pane').scrollTop=120
+    $('.code-pane').dispatchEvent(new Event('scroll'))
+    await wait()
+    change('branch',state.rows[0],'branch')()
+    $('dialog input').value='private-draft'
+    $('dialog input').dispatchEvent(new Event('input'))
+    await switchTo('one')
+    return {memory:orca.draft,draft:$('dialog input').value,open:dialog.open,saved:[...orca.saved]}
+  }
+  const result={query:$('#query').value,filter:$('#filter').value,scope,filePath,user,fromDate,
+    oid:selected?.oid,file:$('nav .active')?.textContent,layoutMode,top:graph.scrollTop,
+    offset:$('.code-pane')?.scrollTop,open:dialog.open,kind:localFile?.kind,hidden:footer.hidden}
+  if(phase==='remount'){
+    result.draft=$('dialog input').value
+    $('#cancel').click()
+    dialog.dispatchEvent(new Event('close'))
+    await wait()
+    result.cleared=orca.draft===null
+  }
+  if(phase==='read'){
+    await switchTo('two')
+    result.other=[$('#query').value,footer.hidden,scope]
+    await switchTo('one')
+    result.back=selected?.oid
+    await showChanges()
+    await $('nav button.file:last-child').onclick()
+    await wait()
+  }
+  if(phase==='local')$('.caption-close').click()
+  await wait()
+  return {...result,requests:orca.requests,saved:[...orca.saved]}
+}
+const skipChrome={skip:!existsSync(chrome)&&'Chrome 경로를 CHROME_PATH로 지정하세요'}
+test('패널 재시작과 작업공간 격리',skipChrome,t=>{
+  const first=runPanel(t,restartScenario,'write')
+  assert.equal(first.draft,'private-draft')
+  assert.ok(first.open)
+  assert.doesNotMatch(JSON.stringify(first.saved),/sample-diff|private-draft|token|command/)
+  const live=runPanel(t,restartScenario,'remount',first.saved,first.memory)
+  assert.deepEqual([live.open,live.draft,live.cleared],[true,'private-draft',true])
+  assert.ok(live.requests.every(type=>['load','inspect','draft'].includes(type)))
+  const r=runPanel(t,restartScenario,'read',first.saved)
+  assert.deepEqual([r.query,r.filter,r.scope,r.filePath,r.user,r.fromDate,r.oid,r.file,r.layoutMode,r.top,r.offset,r.open],
+    ['item','top','refs/heads/topic','src','Demo','2020-01-01','abcd4','b.js','split',112,120,false])
+  assert.deepEqual(r.other,['',true,''])
+  assert.equal(r.back,'abcd4')
+  assert.ok(r.requests.every(type=>['load','inspect','changes'].includes(type)))
+  const local=runPanel(t,restartScenario,'local',r.saved)
+  assert.equal(local.kind,'staged')
+  const closed=runPanel(t,restartScenario,'closed',local.saved)
+  assert.ok(closed.hidden)
+  const corrupt=runPanel(t,restartScenario,'bad',[[first.saved[0][0],{mode:'apply',query:'wrong'}]])
+  assert.deepEqual([corrupt.query,corrupt.hidden,corrupt.requests],['',true,['load']])
+})
+test('Git 메뉴 패널',skipChrome,async t=>{
+  const r=runPanel(t,exercise,branches)
+  await t.test('같은 작업공간 알림은 검색 입력을 지우지 않음',()=>assert.equal(r.sameWorkspace,'first'))
   const refs=[['head','HEAD'],...branches.map((name,i)=>[i===3?'remotes':'heads',name])]
   await t.test('HEAD와 네 브랜치 유형별 아이콘 및 현재 브랜치 대표명',()=>{
     assert.equal(r.summary,branches[1])
