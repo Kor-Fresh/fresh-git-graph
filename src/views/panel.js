@@ -7,7 +7,7 @@ const systemLanguage=()=>language('auto',orca.locale||navigator.language)
 const t=key=>translate(key,language(preference,orca.locale||navigator.language))
 const $=s=>document.querySelector(s)
 const popup=$('#popup'), dialog=$('dialog'), graph=$('#graph')
-let state, selected, scope='', generation=0, requestNo=0
+let state, selected, scope='', generation=0, requestNo=0, patchNo=0
 let syncing=false,acting=false,localFile,detailMode
 const changesButton=$('#changes')
 let user='',fromDate='',toDate='',filePath=''
@@ -46,14 +46,21 @@ function localize(){
     $(selector).setAttribute('aria-label',t(key))
   }
 }
-let menuTimer
+let menuTimer,menuOrigin
 const menus=[popup]
 function collapse(level=0){
   clearTimeout(menuTimer)
   for(const child of menus.splice(level+1)){popupObserver.unobserve(child);child.remove()}
   menus[level]?.querySelectorAll('.open').forEach(item=>item.classList.remove('open'))
 }
-function close(){collapse();popup.hidden=true}
+function close(){
+  hideRefs()
+  collapse()
+  popup.hidden=true
+  menuOrigin?.classList.remove('git-context-target')
+  menuOrigin?.focus({preventScroll:true})
+  menuOrigin=null
+}
 function sub(label,children){return [label,undefined,undefined,children]}
 // 모든 메뉴를 문서 바로 아래에 두고 실측값으로 가시 영역 안에 맞춘다.
 function placeMenus(){
@@ -80,8 +87,8 @@ function placeMenus(){
 }
 const popupObserver=new ResizeObserver(placeMenus)
 popupObserver.observe(popup)
-function attachMenu(parent,b,children){
-  decorate(b,children)
+function attachMenu(parent,b,children,glyph){
+  decorate(b,children,glyph)
   if(b.disabled){b.tabIndex=-1;return}
   const open=()=>{
     clearTimeout(menuTimer)
@@ -109,14 +116,24 @@ function attachMenu(parent,b,children){
   }
   b.onpointerleave=()=>clearTimeout(menuTimer)
 }
+// 짝수 위치는 고정 문구, 홀수 위치는 폭에 맞춰 줄일 참조 이름이다.
+function refLabel(glyph,...parts){return {glyph,parts}}
 function fillMenu(parent,items){
   parent.onpointerenter=()=>clearTimeout(menuTimer)
   parent.onscroll=()=>collapse(menus.indexOf(parent))
   parent.replaceChildren(...items.map(item=>{
     if(!item)return el('hr')
     const [label,action,reason,children]=item
-    const b=button(label,action,reason)
-    attachMenu(parent,b,children)
+    const text=label.parts?label.parts.join(''):label
+    const b=button(text,action&&(()=>{close();return action()}),reason)
+    b.title=reason?text+'\n'+reason:text
+    b.setAttribute('aria-label',text)
+    attachMenu(parent,b,children,label.glyph)
+    if(label.parts){
+      const span=b.querySelector('span')
+      span.className='ref-label'
+      span.replaceChildren(...label.parts.map((part,i)=>el(i%2?'bdi':'span',part)))
+    }
     return b
   }))
 }
@@ -140,41 +157,52 @@ async function call(type,data={}){
   if(result.error) throw Error(result.error)
   return result
 }
-async function load(filter=''){
+let loading=false
+async function load(filter='',path=filePath){
   const id=++generation
-  ++requestNo
   close()
   dialog.close()
-  state=null
-  changesButton.hidden=true
-  localFile=null
-  selected=null
-  graph.replaceChildren()
-  $('#tree').replaceChildren()
-  $('footer').hidden=true
-  $('#abort').hidden=true
-  $('#branches').textContent=t('⑂ 브랜치 ▾')
+  loading=true
   notice(t('저장소 확인 중…'))
-  const data=await call('load',{filter,path:filePath})
-  if(id!==generation) return
-  state=data
-  scope=filter
-  present()
+  try{
+    const data=await call('load',{filter,path})
+    if(id!==generation)return
+    const same=!!state&&state.id===data.id
+    if(!same)clearDetail()
+    close()
+    state=data
+    scope=filter
+    filePath=path
+    present(same)
+    if(!footer.hidden){
+      if(localFile)showChanges()
+      else if(selected)await detail(selected,detailMode,$('.row.selected'),true)
+    }
+  }finally{if(id===generation)loading=false}
 }
-function present(){
+function clearDetail(){
+  ++requestNo
+  footer.hidden=true
+  selected=localFile=null
+  changesButton.setAttribute('aria-pressed','false')
+}
+function present(keep=true){
+  const aside=$('aside')
+  const top=keep?aside.scrollTop:0
   labelIcon($('#branches'),'branch',(state.current||'HEAD')+' ▾')
   tree($('#tree'),$('#filter').value)
-  render()
+  aside.scrollTop=top
+  render(keep)
 }
 async function syncRepository(){
   const before=state
-  const blocked=()=>document.hidden||dialog.open||!popup.hidden||acting||before!==state
+  const blocked=()=>document.hidden||dialog.open||!popup.hidden||acting||loading||before!==state
   if(syncing||!before||blocked())return
   syncing=true
   try{
     const {changed,snapshot}=await call('poll')
     if(!changed||blocked())return
-    if(snapshot.id!==before.id)return await resetFilters()
+    if(snapshot.id!==before.id)return await resetWorkspace()
     if(snapshot.graphStamp===before.graphStamp){
       state={...before,...snapshot}
       renderStatus()
@@ -185,7 +213,7 @@ async function syncRepository(){
       if(!snapshot.refs.some(r=>r.key===filter))filter=''
       const data=await call('load',{filter,path:filePath})
       if(blocked())return
-      if(data.id!==before.id)return await resetFilters()
+      if(data.id!==before.id)return await resetWorkspace()
       state=data
       scope=filter
       present()
@@ -196,51 +224,108 @@ async function syncRepository(){
         $('nav .active').click()
       else showChanges()
     }
-    else if(selected){
-      if(![...state.rows,...state.refs].some(r=>r.oid===selected.oid)){
-        ++requestNo
-        footer.hidden=true
-        selected=null
-      }else if(detailMode==='work'||(detailMode==='compare'&&before.head!==state.head)){
-        await detail(selected,detailMode,$('.row.selected'))
-      }
+    else if(selected&&(detailMode==='work'||(detailMode==='compare'&&before.head!==state.head))){
+      await detail(selected,detailMode,$('.row.selected'),true)
     }
   }catch(error){
     if(!blocked())notice(error.message,true)
   }finally{syncing=false}
 }
-function render(){
+let refPopup,refAnchor
+function hideRefs(){
+  refPopup?.remove()
+  refPopup=refAnchor=null
+}
+function refIcon(kind){
+  const glyph=icon('tag')
+  glyph.dataset.kind=kind
+  return glyph
+}
+function showRefs(cell,items){
+  if(!popup.hidden||menuOrigin||!cell.isConnected||refAnchor===cell)return
+  hideRefs()
+  refAnchor=cell
+  const box=refPopup=el('div',undefined,'ref-popup')
+  box.setAttribute('role','tooltip')
+  for(const {kind,name} of items){
+    const line=el('div',undefined,'ref-item')
+    line.dataset.kind=kind
+    line.append(refIcon(kind),el('bdi',name))
+    box.append(line)
+  }
+  box.onmouseleave=e=>{if(!cell.contains(e.relatedTarget))hideRefs()}
+  document.body.append(box)
+  const rect=cell.getBoundingClientRect()
+  const above=rect.top-6,below=innerHeight-rect.bottom-6
+  box.style.maxHeight=Math.max(0,above,below)+'px'
+  const {width,height}=box.getBoundingClientRect()
+  box.style.left=Math.max(6,Math.min(rect.left+(rect.width-width)/2,innerWidth-width-6))+'px'
+  box.style.top=(height>below&&above>below?rect.top-height:rect.bottom)+'px'
+}
+function refCell(row,oid,names){
+  const cell=el('span',undefined,'refs')
+  const head=oid===state.head
+  if(!head&&!names.length)return cell
+  const branch=head&&names.find(r=>r.key==='refs/heads/'+state.current)
+  const items=head?[{kind:'head',name:'HEAD'}]:[]
+  const stack=el('span',undefined,'ref-stack')
+  // 같은 종류가 많아도 다른 종류의 윤곽과 대표 이름을 남긴다.
+  for(const kind of ['heads','remotes','tags']){
+    const group=names.filter(r=>r.kind===kind&&r!==branch)
+    if(kind==='heads'&&branch)group.unshift(branch)
+    for(let i=0;i<Math.min(3,group.length);i++)stack.prepend(refIcon(kind))
+    for(const ref of group)items.push(ref)
+  }
+  if(head)stack.append(refIcon('head'))
+  const label=head?branch?.name||t('분리된 HEAD'):items[0].name
+  const name=el(branch?'strong':'bdi',label,'ref-name')
+  if(head)cell.classList.add('head-badge')
+  if(head&&!branch)cell.classList.add('detached')
+  cell.title=head&&!branch?label:''
+  stack.title=name.title=''
+  cell.append(stack,name)
+  const types={head:'',heads:t('로컬'),remotes:t('원격'),tags:t('태그')}
+  row.setAttribute('aria-description',items.map(r=>(types[r.kind]+' '+r.name).trim()).join(', '))
+  cell.onmouseenter=()=>showRefs(cell,items)
+  cell.onmouseleave=e=>{if(refAnchor===cell&&!refPopup.contains(e.relatedTarget))hideRefs()}
+  // 행 버튼 하나만 탭 순서에 두고 키보드로 긴 목록을 읽을 수 있게 한다.
+  row.onfocus=()=>{if(row.matches(':focus-visible'))showRefs(cell,items)}
+  row.onblur=()=>{if(refAnchor===cell)hideRefs()}
+  row.onkeydown=e=>{
+    if(refAnchor===cell&&['ArrowDown','ArrowUp','PageDown','PageUp'].includes(e.key)){
+      e.preventDefault()
+      refPopup.scrollTop+=(e.key.endsWith('Down')?1:-1)*(e.key.startsWith('Page')?refPopup.clientHeight:22)
+    }
+  }
+  return cell
+}
+function render(keep=true){
   if(!state) return
+  close()
+  const top=keep?graph.scrollTop:0,left=keep?graph.scrollLeft:0
+  const focused=keep&&graph.contains(document.activeElement)&&document.activeElement.dataset.oid
   const q=$('#query').value.toLowerCase()
   const refs=new Map()
-  for(const r of state.refs) refs.set(r.oid,[...(refs.get(r.oid)||[]),r])
+  for(const r of state.refs){
+    if(!refs.has(r.oid))refs.set(r.oid,[])
+    refs.get(r.oid).push(r)
+  }
   graph.replaceChildren()
   const matches=filterRows(state.rows,q,user,fromDate,toDate)
+  if(selected&&!matches.some(row=>row.oid===selected.oid))clearDetail()
   const images=draw(matches)
   let count=0
   matches.forEach((row,i)=>{
     const {oid,title,author,time}=row
     const date=new Date(time*1000)
-    const names=refs.get(oid)||[]
-    const branch=oid===state.head&&state.current&&names.find(r=>r.key==='refs/heads/'+state.current)
-    const detached=oid===state.head&&!state.current
-    const labels=names.filter(r=>r!==branch).map(r=>(r.kind==='tags'?'◇ ':r.kind==='remotes'?'☁ ':'⑂ ')+r.name).join(' · ')
     const stamp=date.toLocaleString('sv-SE').slice(0,16)
     count++
     const b=button('',()=>detail(row,'commit',b))
-    const refsCell=el('span',undefined,'refs')
-    if(branch||detached){
-      const badge=el('span',undefined,'head-badge'+(detached?' detached':''))
-      badge.title=branch?t('현재 브랜치')+' · '+branch.name:t('분리된 HEAD')
-      badge.setAttribute('aria-label',badge.title)
-      badge.append(icon(branch?'check':'info'),el('strong',branch?branch.name:t('분리된 HEAD')))
-      refsCell.append(badge)
-    }
-    if(labels)refsCell.append(el('span',labels,'other-refs'))
-    refsCell.title=[refsCell.firstElementChild?.title,labels].filter(Boolean).join(' · ')
+    const refsCell=refCell(b,oid,refs.get(oid)||[])
     b.className='row'+(refsCell.childElementCount?' tip':'')
+    b.dataset.oid=oid
     if(oid===selected?.oid)b.classList.add('selected')
-    b.title=oid+' · '+title+' · '+author+' · '+stamp+' '+refsCell.title
+    b.title=oid+' · '+title+' · '+author+' · '+stamp
     b.append(images[i],el('span',title,'title'),refsCell,
       el('span',author,'author'),el('time',stamp),el('small',oid.slice(0,8)))
     if(row.sync&&state.tracking){
@@ -252,8 +337,11 @@ function render(){
     }
     b.oncontextmenu=e=>{e.preventDefault();commitMenu(e,row)}
     graph.append(b)
+    if(oid===focused)b.focus({preventScroll:true})
   })
   if(!count)graph.append(el('p',state.rows.length?t('조건에 맞는 커밋이 없습니다. 필터를 변경하세요.'):t('표시할 커밋이 없습니다.'),'empty'))
+  graph.scrollTop=top
+  graph.scrollLeft=left
   fitLanes(graph)
   for(const [id,value] of [['byBranch',scope],['byUser',user],['byDate',[fromDate,toDate].filter(Boolean).join(' ~ ')],['byPath',filePath]]){
     $('#'+id).classList.toggle('active',!!value)
@@ -272,16 +360,18 @@ function renderStatus(){
     state.op|| (state.dirty?t('변경 있음'):t('작업 트리 깨끗함')),count!==state.rows.length?t('필터 결과'):''].filter(Boolean).join('  ·  '))
 }
 graph.addEventListener('scroll',()=>{
+  hideRefs()
   graph.querySelectorAll('.lit').forEach(piece=>piece.classList.remove('lit'))
   fitLanes(graph)
 },{passive:true})
-new ResizeObserver(()=>fitLanes(graph)).observe(graph)
+new ResizeObserver(()=>{hideRefs();fitLanes(graph)}).observe(graph)
+window.addEventListener('resize',hideRefs)
 function tree(root,q,menu=false){
   root.replaceChildren()
   const matches=state.refs.filter(r=>r.name.toLowerCase().includes(q.toLowerCase()))
   const headButton=button(t('HEAD (현재 브랜치)'),()=>load(state.refs.find(r=>r.key==='refs/heads/'+state.current)?.key))
   decorate(headButton,false,'commit')
-  root.append(headButton)
+  if(!menu||headButton.textContent.toLowerCase().includes(q.toLowerCase()))root.append(headButton)
   function folder(parent,label,open){
     const d=el('details')
     d.append(el('summary',label))
@@ -313,7 +403,10 @@ function tree(root,q,menu=false){
   }
 }
 function show(e,items){
-  collapse()
+  const origin=popup.contains(e.currentTarget)?menuOrigin:e.currentTarget
+  close()
+  menuOrigin=origin
+  if(e.type==='contextmenu')menuOrigin?.classList.add('git-context-target')
   fillMenu(popup,items)
   popup.hidden=false
   popup.scrollTop=0
@@ -323,7 +416,7 @@ function show(e,items){
 const operations=()=>({
   switch:[t('체크아웃'),'switch'],detach:[t('리비전 체크아웃'),'switch'],branch:[t('브랜치 만들기'),'add'],
   tag:[t('태그 만들기'),'tag'],worktree:[t('워크트리 만들기'),'worktree'],commit:[t('커밋'),'commit'],
-  pick:[t('체리픽'),'pick'],merge:[t('병합'),'merge'],squash:[t('스쿼시 병합'),'squash'],revert:[t('되돌리기'),'revert'],
+  pick:[t('Cherry-Pick'),'pick'],merge:[t('병합'),'merge'],squash:[t('스쿼시 병합'),'squash'],revert:[t('되돌리기'),'revert'],
   checks:[t('PR · CI 조회'),'checks',t('GitHub에 저장소와 커밋 정보를 전송합니다.')],
   rebase:[t('리베이스'),'rebase',t('현재 브랜치의 커밋 이력을 다시 작성합니다.')],
   pullMerge:[t('풀 후 병합'),'pull'],pullRebase:[t('풀 후 리베이스'),'pull',t('원격 변경을 받으면 로컬 이력이 바뀔 수 있습니다.')],
@@ -337,7 +430,7 @@ const operations=()=>({
   abort:[t('작업 중단'),'cancel',t('충돌 해결 중 편집한 내용이 사라질 수 있습니다.')]
 })
 function ask(title,text,label,initial='',action='',details=''){
-  const previous=document.activeElement
+  const previous=menuOrigin||document.activeElement
   const [verb,glyph,warning]=operations()[action]||[label?t('다음'):t('확인'),label?'edit':'check']
 
   close()
@@ -358,6 +451,7 @@ function ask(title,text,label,initial='',action='',details=''){
   if(label)input.focus()
   else $('#cancel').focus()
   return new Promise(resolve=>{dialog.onclose=()=>{
+    dialog.onclose=null
     const target=previous?.isConnected&&previous.offsetParent?previous:$('#branches')
     target.focus({preventScroll:true})
     resolve(dialog.returnValue==='ok'?input.value:null)
@@ -372,21 +466,24 @@ function change(action,row,label){
   }
   async function execute(){
     const stamp=state.stamp
-    const value=label?await ask(label,row?.name||row?.title||'',label,['commit','amend'].includes(action)?'feat:: ':''):''
+    const target=[row?.key||row?.title,row?.oid].filter(Boolean).join(' · ')
+    const value=label?await ask(label,target,label,['commit','amend'].includes(action)?'feat:: ':''):''
     if(value===null||stamp!==state?.stamp)return
     close()
     const ticket=await call('prepare',{action,oid:row?.oid||'',key:row?.key||'',value})
     if(stamp!==state?.stamp)return
     const external=action==='checks'
-    const details=t('현재  ')+(state.current||'HEAD')+' · '+state.head+t('\n저장소  ')+ticket.path+'\n\n'+ticket.command
-    if(await ask(operations()[action][0]+t(' 확인'),ticket.summary,null,'',action,details)===null)return
+    const current=state.current||'HEAD'
+    const details=t('현재  ')+current+' · '+state.head+t('\n저장소  ')+ticket.path+'\n\n'+ticket.command
+    const title=action==='merge'?mergeParts(row.name,current).join(''):operations()[action][0]
+    if(await ask(title+t(' 확인'),ticket.summary,null,'',action,details)===null||stamp!==state?.stamp)return
     notice(t('실행 중…'))
     if(external){
       const {checks}=await call('apply',{token:ticket.token})
       if(stamp===state?.stamp){output('PR · CI · '+row.oid.slice(0,9),checks);notice(t('GitHub 조회 완료'))}
       return
     }
-    try{await call('apply',{token:ticket.token})}finally{await load()}
+    try{await call('apply',{token:ticket.token})}finally{await load(action==='delete'&&row.key===scope?'':scope)}
     notice(t('Git 작업 완료 · ')+ticket.summary)
   }
 }
@@ -487,6 +584,7 @@ function renderDiff(anchor){
 function position(){
   const pane=viewer.querySelector('.code-pane')
   if(pane&&diffRows)return {index:diffRows.indexOf(pane.firstChild.children[Math.floor(pane.scrollTop/20)]?.source),top:pane.scrollTop,left:Array.from(viewer.children,p=>p.scrollLeft)}
+  if(!diffRows)return {top:viewer.scrollTop,left:[viewer.scrollLeft]}
 }
 function refreshLayout(){
   const restoring=!expanded&&footer.classList.contains('expanded')&&restoreAt
@@ -522,10 +620,22 @@ function toolsForDiff(){
     if(!expanded)restoreAt=position()
     expanded=!expanded
   })
-  $('#caption').append(tools)
+  $('#caption').prepend(tools)
   refreshLayout()
 }
-function output(title,text){
+function captionButton(name,label,glyph,action){
+  const b=button(label,action)
+  b.className='caption-'+name
+  b.setAttribute('aria-label',label)
+  b.replaceChildren(icon(glyph))
+  return b
+}
+function output(title,text,isDetail=false){
+  if(!isDetail){
+    ++requestNo
+    selected=null
+    $('.row.selected')?.classList.remove('selected')
+  }
   localFile=null
   changesButton.setAttribute('aria-pressed','false')
   diffRows=null
@@ -536,7 +646,7 @@ function output(title,text){
   $('nav').hidden=false
   close()
   $('footer').hidden=false
-  $('#caption').replaceChildren(el('span',title),button(t('닫기'),()=>{
+  $('#caption').replaceChildren(el('span',title),captionButton('close',t('닫기'),'cancel',()=>{
     ++requestNo
     footer.hidden=true
     localFile=null
@@ -546,7 +656,12 @@ function output(title,text){
   $('pre').textContent=text
   sizeFooter()
 }
-async function detail(row,mode,b){
+async function detail(row,mode,b,restore=false){
+  const active=restore&&$('nav .active')?.textContent
+  const anchor=active&&position()
+  const top=restore?$('nav').scrollTop:0
+  const full=restore&&expanded
+  b??=Array.from(graph.children).find(item=>item.dataset.oid===row.oid)
   selected=row
   detailMode=mode
   const n=++requestNo
@@ -554,14 +669,25 @@ async function detail(row,mode,b){
   b?.classList.add('selected')
   const {oid}=row
   const title=oid.slice(0,9)+' · '+({tree:t('리비전 파일'),compare:t('선택 → HEAD'),work:t('선택 → 작업 트리'),commit:row.title})[mode]
-  output(title,t('불러오는 중…'))
-  const {data}=await call('inspect',{oid,mode})
+  if(!restore)output(title,t('불러오는 중…'),true)
+  let data
+  try{
+    data=(await call('inspect',{oid,mode})).data
+  }catch(error){
+    if(n===requestNo)output(title,error.message,true)
+    return
+  }
   if(n!==requestNo)return
-  output(title,data.length?'':t('변경 파일 없음'))
-  $('#caption').append(button(t('작업 ⋯'),e=>commitMenu(e,row)))
+  output(title,data.length?'':t('변경 파일 없음'),true)
+  expanded=full
+  $('.caption-close').before(captionButton('more',t('작업 더보기'),'more',e=>{
+    const {left,bottom}=e.currentTarget.getBoundingClientRect()
+    commitMenu({clientX:left,clientY:bottom+4,currentTarget:e.currentTarget},row)
+  }))
   if(mode!=='tree'&&data.length)toolsForDiff()
   const positions=new Map()
-  let latest,displayed
+  if(anchor)positions.set(active,anchor)
+  let latest,displayed,target
   for(const file of data){
     const item=button(file,async()=>{
       latest=file
@@ -575,15 +701,19 @@ async function detail(row,mode,b){
       showDiff(result.data,positions.get(file),mode==='tree')
     })
     $('nav').append(item)
+    if(file===active)target=item
   }
-  if(mode!=='tree') $('nav button')?.click()
+  $('nav').scrollTop=top
+  if(!target&&mode!=='tree')target=$('nav button')
+  if(target)await target.onclick()
 }
 function showDiff(text,anchor,plain=false){
   if(plain||!text||text.replace(/\n$/,'').split('\n',12001).length>12000){
     diffRows=null
     viewer.className=''
     viewer.textContent=text||(!plain?t('표시할 코드 차이가 없습니다.'):'')
-    viewer.scrollTop=0
+    viewer.scrollTop=anchor?.top??0
+    viewer.scrollLeft=anchor?.left[0]??0
   }else{
     diffRows=parseDiff(text)
     renderDiff(anchor)
@@ -592,8 +722,6 @@ function showDiff(text,anchor,plain=false){
 function showChanges(){
   const nav=$('nav')
   if(!localFile){
-    selected=null
-    $('.row.selected')?.classList.remove('selected')
     output(t('변경 파일'),'')
     toolsForDiff()
     changesButton.setAttribute('aria-pressed','true')
@@ -653,34 +781,46 @@ function createItems(row){
     [t('새 워크트리…'),change('worktree',row,t('새 워크트리의 브랜치 이름'))]]
 }
 function branchMenu(e,r){show(e,branchItems(r))}
+function mergeParts(source,target,prefix=''){
+  if(!source||!target)return [prefix+t('현재 브랜치에 병합')]
+  switch(document.documentElement.lang){
+    case 'ko':return [prefix,target,'에 ',source,' 병합']
+    case 'zh':return [prefix+'将 ',source,' 合并到 ',target]
+    default:return [prefix+'Merge ',source,' into ',target]
+  }
+}
 function branchItems(r){
   const tracking=state.refs.find(item=>item.kind==='remotes'&&item.name===r.upstream)
   const current=state.current||'HEAD', name=r.name
   const other=r.kind!=='heads'?t('로컬 브랜치에서만 가능합니다.'):name===current?t('현재 브랜치입니다.'):''
+  const [branch,tag,worktree]=createItems(r)
+  const [before,after]=t('{0}에서 새 브랜치…').split('{0}')
+  branch[0]=refLabel('add',before,name,after)
   return [
-    [t('로그 보기 · ')+name,()=>load(r.key)],
-    [r.kind==='heads'?t('체크아웃 → ')+name:t('리비전 체크아웃 → ')+name,change(r.kind==='heads'?'switch':'detach',r),r.kind==='heads'?other:''],
-    ...createItems(r),null,
-    [name+' → '+current+t(' 비교'),()=>detail(r,'compare')],[name+t(' → 작업 트리 차이'),()=>detail(r,'work')],
-    [current+' → '+name+t(' 위로 리베이스'),change('rebase',r)],
-    [name+' → '+current+t(' 병합'),change('merge',r)],[name+' → '+current+t(' 스쿼시 병합'),change('squash',r)],
-    [t('체크아웃 후 ')+current+t(' 위로 리베이스'),null,t('체크아웃 후 원래 브랜치 메뉴에서 리베이스하세요.')],
-    null,...pullItems(r),
-    ...(tracking?[sub(t('추적된 브랜치 ')+tracking.name,()=>branchItems(tracking))]:[]),
-    [t('로컬 브랜치 삭제…'),change('delete',r),other]
+    [r.kind==='heads'?t('체크아웃'):refLabel('switch',t('분리된 HEAD로 체크아웃 → '),name),change(r.kind==='heads'?'switch':'detach',r),r.kind==='heads'?other:''],
+    branch,[refLabel('switch',t('체크아웃 후 '),current,t(' 위로 리베이스')),null,t('체크아웃 후 원래 브랜치 메뉴에서 리베이스하세요.')],null,
+    [t('현재 브랜치와 비교'),()=>detail(r,'compare')],[t('작업 트리로 차이점 표시'),()=>detail(r,'work')],null,
+    [refLabel('rebase','',current,' → ',name,t(' 위로 리베이스')),change('rebase',r)],
+    [refLabel('merge',...mergeParts(name,current)),change('merge',r)],null,worktree,null,
+    ...(tracking?[sub(refLabel('branch',t('추적된 브랜치 '),tracking.name),()=>branchItems(tracking))]:[]),
+    ...pullItems(r),null,[t('로컬 브랜치 삭제…'),change('delete',r),other],null,
+    [refLabel('history',t('로그 보기 · '),name),()=>load(r.key)],tag,
+    [t('현재 브랜치에 스쿼시 병합 · 스테이징만'),change('squash',r)]
   ]
 }
 function pullItems(r){
   const remote=r?.kind==='remotes'?r:state.refs.find(item=>item.kind==='remotes'&&item.name===r?.upstream)
   const reason=state.github&&remote?.name.startsWith('origin/')?'':t('GitHub origin의 원격 브랜치를 선택하세요.')
-  return [[t('풀 · ')+state.current+' → '+(remote?.name||t('원격'))+t(' 위로 리베이스'),change('pullRebase',remote),reason],
-    [t('풀 · ')+(remote?.name||t('원격'))+' → '+state.current+t(' 병합'),change('pullMerge',remote),reason]]
+  const source=remote?.name||t('원격'),target=state.current||'HEAD'
+  return [[refLabel('pull',t('풀 · '),target,' → ',source,t(' 위로 리베이스')),change('pullRebase',remote),reason],
+    [refLabel('pull',...mergeParts(source,target,t('풀 · '))),change('pullMerge',remote),reason]]
 }
 function branchPopup(e){
   if(!state)return
   const head={oid:state.head}
+  const [branch,tag,worktree]=createItems(head)
   show(e,[sub(t('프로젝트 업데이트 · 풀 방식'),()=>pullItems(state.refs.find(r=>r.key==='refs/heads/'+state.current))),
-    [t('커밋 · 스테이징된 변경…'),change('commit',head,t('커밋 메시지'))],[t('푸시…'),change('push',head)],null,...createItems(head),
+    [t('커밋 · 스테이징된 변경…'),change('commit',head,t('커밋 메시지'))],[t('푸시…'),change('push',head)],null,branch,worktree,
     [t('태그 또는 리비전 체크아웃…'),async()=>{
       const q=await ask(t('체크아웃'),t('로드된 커밋 또는 태그'),t('해시 또는 태그 이름'))
       if(!q)return
@@ -688,14 +828,24 @@ function branchPopup(e){
       const rows=items.length?items:state.rows.filter(r=>r.oid.startsWith(q))
       if(rows.length!==1)throw Error(t('하나의 대상만 지정하세요.'))
       await change('detach',rows[0])()
-    }],null])
+    }],tag,null])
+  const actions=[...popup.children]
   const search=el('input'), result=el('div')
   search.placeholder=t('브랜치 검색 및 액션')
+  search.setAttribute('aria-label',search.placeholder)
   popup.prepend(search)
   popup.append(result)
   popup.anchor={x:10,y:36}
   placeMenus()
-  search.oninput=()=>{collapse();tree(result,search.value,true)}
+  search.oninput=()=>{
+    collapse()
+    const q=search.value.trim().toLowerCase()
+    const matches=q?actions.filter(item=>item.textContent.toLowerCase().includes(q)):actions
+    tree(result,q,true)
+    if(q&&matches.length&&result.childElementCount)matches.push(actions.at(-1))
+    for(const item of actions)item.remove()
+    result.before(...matches)
+  }
   search.oninput()
   search.focus()
 }
@@ -711,36 +861,53 @@ function commitMenu(e,row){
     b.scrollIntoView({block:'center'})
     return detail(r,'commit',b)
   }
-  show(e,[[t('리비전 번호 복사'),()=>copy(oid)],[t('에이전트 컨텍스트 복사'),()=>copy([oid,row.title||row.name,row.author].join(' '))],
+  const [branch,tag,worktree]=createItems(row)
+  show(e,[[t('리비전 번호 복사'),()=>copy(oid)],
     [t('패치 생성…'),async()=>{
-      const {data}=await call('inspect',{mode:'patch',oid})
+      const n=requestNo,patch=++patchNo
+      const stale=()=>patch!==patchNo||n!==requestNo||!Array.from(graph.children).some(item=>item.dataset.oid===oid)
+      let data
+      try{data=(await call('inspect',{mode:'patch',oid})).data}
+      catch(error){if(!stale())throw error;return}
+      if(stale())return
       if(!data)throw Error(t('패치를 만들 수 없는 커밋입니다.'))
       output(t('패치 미리 보기'),data)
-      $('#caption').append(button(t('파일 저장'),()=>orca.files.saveAs({suggestedName:oid.slice(0,9)+'.patch',data})))
-    }],[t('체리픽')+' → '+(state.current||'HEAD'),change('pick',row)],null,
+      $('.caption-close').before(button(t('파일 저장'),()=>orca.files.saveAs({suggestedName:oid.slice(0,9)+'.patch',data})))
+    }],[t('Cherry-Pick'),change('pick',row)],null,
     [t('리비전 체크아웃'),change('detach',row)],[t('리비전에서 저장소 탐색'),()=>detail(row,'tree')],
-    [t('선택 → HEAD 비교'),()=>detail(row,'compare')],[t('선택 → 작업 트리 차이'),()=>detail(row,'work')],null,
-    sub(t('현재 브랜치를 여기로 재설정'),()=>[[t('Soft · 스테이징 유지'),change('soft',row)],[t('Mixed · 스테이징 해제'),change('mixed',row)]]),
-    [t('커밋 되돌리기 (Revert)'),change('revert',row)],[t('커밋 실행 취소'),change('undo',row),tip],
+    [t('HEAD 버전과 비교'),()=>detail(row,'compare')],[t('로컬과 비교'),()=>detail(row,'work')],null,
+    sub(t('현재 브랜치를 여기로 재설정…'),()=>[[t('소프트 · 스테이징 유지'),change('soft',row)],[t('혼합 · 스테이징 해제'),change('mixed',row)]]),
+    [t('커밋 되돌리기'),change('revert',row)],[t('커밋 실행 취소…'),change('undo',row),tip],null,
     [t('커밋 메시지 편집…'),change('amend',row,t('커밋 메시지')),tip],
-    [t('스쿼시 병합 → 현재 브랜치'),change('squash',row)],
-    [t('커밋 삭제 (Drop)'),change('drop',row)],[t('여기부터 대화형 리베이스'),null,interactive()],
-    [t('여기까지 푸시'),change('push',row)],null,
-    ...state.refs.filter(r=>r.oid===oid).map(r=>sub(t('브랜치 · 태그  ')+r.name,()=>branchItems(r))),
-    ...createItems(row),null,
+    [t('커밋 삭제'),change('drop',row)],[t('여기부터 대화형 리베이스'),null,interactive()],
+    [t('여기까지의 내용을 모두 푸시…'),change('push',row)],null,
+    ...state.refs.filter(r=>r.oid===oid).map(r=>sub(refLabel('branch',t('브랜치 · 태그  '),r.name),()=>branchItems(r))),
+    branch,tag,null,
     [t('하위 커밋으로 이동'),()=>jump(child),child?'':t('로드된 하위 커밋 없음')],
-    [t('상위 커밋으로 이동'),()=>jump(parent),parent?'':t('로드된 상위 커밋 없음')],
-    [t('브라우저에서 보기 ↗'),()=>orca.shell.openExternal(state.github+'/commit/'+oid),state.github?'':t('GitHub origin이 필요합니다.')],
+    [t('상위 커밋으로 이동'),()=>jump(parent),parent?'':t('로드된 상위 커밋 없음')],null,
+    [t('브라우저에서 보기 ↗'),()=>orca.shell.openExternal(state.github+'/commit/'+oid),state.github?'':t('GitHub origin이 필요합니다.')],null,
+    worktree,[t('현재 브랜치에 스쿼시 병합 · 스테이징만'),change('squash',row)],
+    [t('에이전트 컨텍스트 복사'),()=>copy([oid,row.title||row.name,row.author].join(' '))],
     [t('PR · CI 상태 조회…'),change('checks',row),state.github?'':t('GitHub origin이 필요합니다.')]
   ])
 }
-document.addEventListener('pointerdown',e=>{if(!menus.some(menu=>menu.contains(e.target)))close()})
+document.addEventListener('pointerdown',e=>{if(!refPopup?.contains(e.target)&&!menus.some(menu=>menu.contains(e.target)))close()})
 document.addEventListener('keydown',e=>{if(e.key==='Escape') close()})
-$('#filter').oninput=e=>{if(state) tree($('#tree'),e.target.value)}
-$('#query').oninput=render
+$('#filter').oninput=e=>{close();if(state) tree($('#tree'),e.target.value)}
+$('#query').oninput=()=>render(false)
 function resetFilters(){
-  $('#query').value=$('#filter').value=user=fromDate=toDate=filePath=''
-  return load()
+  $('#query').value=$('#filter').value=user=fromDate=toDate=''
+  return load('','')
+}
+function resetWorkspace(){
+  hideRefs()
+  state=null
+  clearDetail()
+  graph.replaceChildren()
+  $('#tree').replaceChildren()
+  $('#abort').hidden=changesButton.hidden=true
+  $('#branches').textContent=t('⑂ 브랜치 ▾')
+  return resetFilters()
 }
 function filterRows(rows,text,author,from,to){
   return rows.filter(row=>{
@@ -761,6 +928,7 @@ function choose(e,title,items,apply){
       if(label.toLowerCase().includes(search.value.toLowerCase()))
         result.append(button(label,()=>{close();return apply(key)}))
     }
+    if(result.childElementCount)result.prepend(el('hr'))
   }
   search.oninput()
   search.focus()
@@ -796,11 +964,10 @@ $('#byPath').onclick=e=>{
   input.placeholder=t('파일 또는 폴더 · 예) src/views')
   input.value=filePath
   const apply=button(t('변경 파일 기준 적용'),()=>{
-    filePath=input.value.replaceAll('\\','/').replace(/\/+$/,'')
-    return load(scope)
+    return load(scope,input.value.replaceAll('\\','/').replace(/\/+$/,''))
   })
   input.onkeydown=event=>{if(event.key==='Enter')apply.click()}
-  popup.append(input,apply,button(t('경로 해제'),()=>{filePath='';return load(scope)}))
+  popup.append(input,apply,button(t('경로 해제'),()=>load(scope,'')))
   input.focus()
 }
 $('#refresh').onclick=safe(()=>load(scope))
@@ -808,19 +975,18 @@ $('#all').onclick=safe(resetFilters)
 $('#branches').onclick=branchPopup
 $('#abort').onclick=safe(change('abort'))
 const languageNames={en:'English',ko:'한국어',zh:'简体中文'}
+const root=document.documentElement
+root.dataset.theme='dark'
 $('#settings').onclick=e=>{
   show(e,[])
   const heading=el('h3',t('설정'))
   const tabs=el('div')
   tabs.setAttribute('role','tablist')
-  const tab=button(t('언어'),()=>popup.querySelector('[role=radio]')?.focus())
-  tab.setAttribute('role','tab')
-  tab.setAttribute('aria-selected','true')
-  const updates=button(t('업데이트'),()=>selectTab(true))
-  updates.setAttribute('role','tab')
-  updates.setAttribute('aria-selected','false')
+  const tab=button(t('언어'),()=>selectTab(list))
+  const themeTab=button(t('테마'),()=>selectTab(themes))
+  const updates=button(t('업데이트'),()=>selectTab(box))
   updates.prepend(icon('refresh'))
-  tabs.append(tab,updates)
+  tabs.append(tab,themeTab,updates)
   const box=el('div',undefined,'updates')
   box.hidden=true
   const toggle=button(t('자동 업데이트'),async()=>{
@@ -866,48 +1032,67 @@ $('#settings').onclick=e=>{
     }catch{latest.textContent=t('조회 불가');status.textContent=t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')}
     finally{run.disabled=false;placeMenus()}
   }
-  async function selectTab(on){
-    tab.setAttribute('aria-selected',String(!on))
-    updates.setAttribute('aria-selected',String(on))
-    box.hidden=!on
-    list.hidden=on
+  async function selectTab(active){
+    for(const [item,panel] of [[tab,list],[themeTab,themes],[updates,box]]){
+      item.setAttribute('role','tab')
+      item.setAttribute('aria-selected',String(panel===active))
+      panel.hidden=panel!==active
+    }
     placeMenus()
-    if(on&&!run.disabled){
+    if(active===box&&!run.disabled){
       toggle.setAttribute('aria-checked',String(await orca.storage.get('autoUpdate')===true))
       await refresh('check')
     }
   }
-  tab.onclick=safe(()=>selectTab(false))
-  const list=el('div')
-  list.setAttribute('role','radiogroup')
-  list.setAttribute('aria-label',t('언어'))
-  for(const [key,title] of Object.entries({auto:t('자동')+' · '+languageNames[systemLanguage()],...languageNames})){
-    const option=button(title,async()=>{
-      try{await orca.storage.set('language',key)}
-      catch{throw Error(t('언어 설정 저장 실패'))}
-      preference=key
-      localize()
-      await load(scope)
-    })
-    option.setAttribute('role','radio')
-    option.setAttribute('aria-checked',String(key===preference))
-    if(key===preference)option.prepend(icon('check'))
-    list.append(option)
+  function choices(label,items,current,change){
+    const group=el('div')
+    group.setAttribute('role','radiogroup')
+    group.setAttribute('aria-label',label)
+    for(const [key,title] of Object.entries(items)){
+      const option=button(title,async()=>{
+        await change(key)
+        group.querySelector('[aria-checked=true]')?.setAttribute('aria-checked','false')
+        group.querySelector('svg')?.remove()
+        option.setAttribute('aria-checked','true')
+        option.prepend(icon('check'))
+      })
+      option.setAttribute('role','radio')
+      option.setAttribute('aria-checked',String(key===current))
+      if(key===current)option.prepend(icon('check'))
+      group.append(option)
+    }
+    return group
   }
-  popup.append(heading,tabs,list,box)
+  const list=choices(t('언어'),{auto:t('자동')+' · '+languageNames[systemLanguage()],...languageNames},preference,async key=>{
+    try{await orca.storage.set('language',key)}
+    catch{throw Error(t('언어 설정 저장 실패'))}
+    preference=key
+    localize()
+    await load(scope)
+  })
+  const themes=choices(t('테마'),{auto:t('자동 (시스템)'),light:t('라이트'),dark:t('다크')},root.dataset.theme,async key=>{
+    try{await orca.storage.set('theme',key)}
+    catch{throw Error(t('설정을 저장하지 못했습니다.'))}
+    root.dataset.theme=key
+  })
+  popup.append(heading,tabs,list,themes,box)
   popup.anchor={x:innerWidth,y:$('#settings').getBoundingClientRect().bottom}
-  placeMenus()
+  selectTab(list)
   list.querySelector('[aria-checked=true]').focus()
 }
 safe(async()=>{
-  let failed=false
+  let failed=''
+  try{
+    const saved=await orca.storage.get('theme')
+    if(['auto','light','dark'].includes(saved))root.dataset.theme=saved
+  }catch{failed=t('테마 설정 읽기 실패')}
   try{
     const saved=await orca.storage.get('language')
     if(Object.hasOwn(languageNames,saved))preference=saved
-  }catch{failed=true}
+  }catch{failed=t('언어 설정 읽기 실패')}
   localize()
   const poll=async()=>{try{if(await orca.storage.get('autoUpdate')===true)await call('updates',{mode:'auto'})}catch{}}
-  orca.on('workspace.changed',safe(resetFilters))
+  orca.on('workspace.changed',safe(resetWorkspace))
   document.addEventListener('visibilitychange',syncRepository)
   window.addEventListener('focus',syncRepository)
   setInterval(syncRepository,3000)
@@ -915,5 +1100,5 @@ safe(async()=>{
     poll()
     setInterval(poll,6*60*60*1000)
   }
-  if(failed)notice(t('언어 설정 읽기 실패'),true)
+  if(failed)notice(failed,true)
 })()

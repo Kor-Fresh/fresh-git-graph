@@ -1,4 +1,4 @@
-const colors=['#9380ff','#5ecc85','#e6bc54','#55c7da','#f882a8','#86aafa']
+const colors=Array.from({length:6},(_,i)=>'var(--lane-'+(i+1)+')')
 // 열린 부모마다 하나의 레인을 유지한다. 종료된 열은 즉시 회수하고 색상은 부모를 따라간다.
 export function layout(rows){
   const ids=new Set(rows.map(row=>row.oid))

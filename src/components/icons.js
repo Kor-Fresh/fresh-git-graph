@@ -1,4 +1,5 @@
 const paths={
+  more:'M4 10h.01M10 10h.01M16 10h.01',
   expand:'M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5',
   restore:'M8 3v5H3m14 0h-5V3m0 14v-5h5M3 12h5v5',
   split:'M2 3h16v14H2zM10 3v14',
