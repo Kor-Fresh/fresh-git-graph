@@ -51,6 +51,74 @@ function fixture(t){
   return {git,add,file,call,load,apply,prepare,change,workspace,env}
 }
 
+async function projectFixture(t){
+  const f=fixture(t)
+  const {git,add,workspace,load,call}=f
+  const before=git('rev-parse','HEAD')
+  add('둘째')
+  const after=git('rev-parse','HEAD')
+  for(const name of ['one','two']){
+    const path=join(dirname(workspace.path),name)
+    git('clone','-q','--bare','.',path)
+    git('remote','add',name,path)
+    if(name==='one')git('update-ref','refs/remotes/one/main',before)
+  }
+  git('switch','-qc','local',before)
+  git('branch','topic',before)
+  git('branch','busy',before)
+  git('worktree','add','-q',join(dirname(workspace.path),'tree'),'busy')
+  git('branch','split',before)
+  git('switch','-q','split')
+  add('별도')
+  git('switch','-q','local')
+  for(const name of ['local','topic','busy','split']){
+    git('config','branch.'+name+'.remote',name==='topic'?'two':'one')
+    git('config','branch.'+name+'.merge','refs/heads/main')
+  }
+  const preview=async()=>{
+    const {stamp,id}=await load()
+    const ticket=await call({type:'project',repoId:id,stamp,lang:'ko'})
+    assert.equal(ticket.error,undefined)
+    return ticket
+  }
+  return {...f,before,after,preview}
+}
+
+test('프로젝트 미리보기 후 두 원격의 FF만 적용하고 작업 트리와 분기 이력 보호',async t=>{
+  const {preview,git,before,after,apply,file}=await projectFixture(t)
+  const {token,rows}=await preview()
+  assert.deepEqual(rows.filter(r=>!r.reason).map(r=>r.name).sort(),['local','topic'])
+  for(const name of ['busy','split','main'])assert.ok(rows.find(r=>r.name===name).reason)
+  assert.equal(git('rev-parse','local'),before)
+  assert.equal(git('rev-parse','topic'),before)
+  assert.equal((await apply(token)).updated,2)
+  assert.equal(git('branch','--show-current'),'local')
+  assert.equal(git('rev-parse','topic'),after)
+  assert.equal(git('rev-parse','HEAD'),after)
+  assert.equal(git('status','--porcelain'),'')
+  assert.equal(git('rev-parse','busy'),before)
+  assert.ok((await apply(token)).error)
+  writeFileSync(file,'수정')
+  git('remote','set-url','two',join(dirname(file),'missing'))
+  const failed=await preview()
+  assert.ok(failed.failed.includes('two'))
+  assert.equal(failed.rows.find(r=>r.name==='local').reason,'최신 상태')
+  assert.ok(failed.rows.find(r=>r.name==='topic').reason)
+})
+
+test('프로젝트 갱신 시 미커밋 파일과 미리보기 이후 변경된 브랜치 보호',async t=>{
+  const {preview,git,before,apply,file}=await projectFixture(t)
+  writeFileSync(file,'보존')
+  const {token,rows}=await preview()
+  assert.ok(rows.find(r=>r.name==='local').reason)
+  assert.ok(!rows.find(r=>r.name==='topic').reason)
+  git('update-ref','refs/heads/topic',git('rev-parse','split'),before)
+  assert.equal((await apply(token)).updated,0)
+  assert.equal(git('rev-parse','topic'),git('rev-parse','split'))
+  assert.equal(git('rev-parse','HEAD'),before)
+  assert.ok(git('status','--porcelain'))
+})
+
 test('입력 초안은 같은 저장소 상태에서만 복원하고 취소 시 지우며 작업 명령은 거부한다',async t=>{
   const {call,load,add}=fixture(t)
   const {stamp,head}=await load()

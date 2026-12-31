@@ -1,13 +1,14 @@
 import {updater} from './utils/update.mjs'
 import {t,requestLocale} from './utils/request-locale.mjs'
 import { randomUUID } from 'node:crypto'
+import {previewProject,applyProject} from './utils/project.mjs'
 import { repository, snapshot, log, trackingRows, inspect, changeDiff, plan, requireValid, githubChecks, verifyAccount } from './utils/git.mjs'
 
 export default function activate(orca) {
   let pending, writing=false
   let active=0, updating=false
   const update=updater(orca.storage,()=>{
-    if(active||writing||pending?.expires>Date.now())return null
+    if(active||writing||drafts.size||pending?.expires>Date.now())return null
     updating=true
     return ()=>{updating=false}
   })
@@ -23,6 +24,7 @@ export default function activate(orca) {
     active++
     try {
       if(input.type==='draft'){
+        requireValid(!updating)
         const {stamp,draft}=input
         requireValid(typeof stamp==='string'&&/^[a-f0-9]{64}$/.test(stamp))
         if(draft===null)drafts.delete(stamp)
@@ -38,13 +40,31 @@ export default function activate(orca) {
       requireValid(!updating&&!writing,t('다른 작업이 진행 중입니다.'))
       const repo = await repository(orca)
       const {type,stamp,oid} = input
+      requireValid(!writing)
       if(input.repoId!==undefined)requireValid(repo.id===input.repoId)
+      if(type==='project'){
+        requireValid(input.repoId===repo.id)
+        writing=true
+        try{
+          requireValid(stamp===(await snapshot(repo)).stamp)
+          pending=null
+          const project=await previewProject(repo)
+          if(!project.rows.some(row=>!row.reason))return project
+          const token=randomUUID()
+          pending={token,project,id:repo.id,expires:Date.now()+60000}
+          return {...project,token}
+        }finally{writing=false}
+      }
       if(type==='apply') {
         const ticket = pending
         requireValid(ticket && input.token===ticket.token && ticket.expires>Date.now(),t('확인이 만료되었습니다.'))
         pending = null
         writing = true
         try {
+          if(ticket.project){
+            requireValid(ticket.id===repo.id)
+            return await applyProject(repo,ticket.project)
+          }
           if(ticket.input.action==='push'){
             requireValid(ticket.stamp===(await snapshot(repo)).stamp)
             await verifyAccount()

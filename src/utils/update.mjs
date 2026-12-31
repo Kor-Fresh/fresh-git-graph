@@ -1,12 +1,13 @@
 import {execFile} from 'node:child_process'
-import {promisify} from 'node:util'
+import {promisify,isDeepStrictEqual} from 'node:util'
 import {readFileSync,existsSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {basename,dirname,join,isAbsolute} from 'node:path'
 
 const key='kor-fresh.fresh-git-graph', repo='Kor-Fresh/fresh-git-graph'
 const root=fileURLToPath(new URL('../../',import.meta.url))
-const version=JSON.parse(readFileSync(join(root,'orca-plugin.json'))).version
+const currentManifest=JSON.parse(readFileSync(join(root,'orca-plugin.json')))
+const {version}=currentManifest
 const hash=/^[a-f0-9]{40}$/
 const stable=/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 function compare(a,b){
@@ -62,15 +63,21 @@ export async function gitLatest(request=fetch){
 }
 
 export async function latest(get=github){
-  const tags=await get('tags?per_page=100')
-  if(!Array.isArray(tags)||tags.length>=100)throw Error()
-  const tag=tags.filter(x=>x.name.startsWith('v')&&stable.test(x.name.slice(1)))
-    .sort((a,b)=>compare(b.name.slice(1),a.name.slice(1)))[0]
-  const sha=tag?tag.commit.sha:(await get('commits/main')).sha
-  if(!hash.test(sha))throw Error()
-  const data=await get('contents/orca-plugin.json?ref='+sha)
+  const published=await get('releases/latest')
+  const tag=published.tag_name
+  if(published.draft!==false||published.prerelease!==false||typeof tag!=='string'||
+    !tag.startsWith('v')||!stable.test(tag.slice(1)))throw Error()
+  let {object}=await get('git/ref/tags/'+tag)
+  if(object.type==='tag'&&hash.test(object.sha))({object}=await get('git/tags/'+object.sha))
+  if(object.type!=='commit'||typeof object.sha!=='string'||!hash.test(object.sha))throw Error()
+  if(hash.test(published.target_commitish)&&published.target_commitish!==object.sha)throw Error()
+  const data=await get('contents/orca-plugin.json?ref='+object.sha)
   const manifest=JSON.parse(Buffer.from(data.content,'base64'))
-  return release(manifest,sha,tag?.name)
+  const next=release(manifest,object.sha,tag)
+  // 실행 권한과 기여 항목 변경은 사용자가 Orca에서 직접 검토한다.
+  next.review=['execution','capabilities','contributes','pluginApi','manifestVersion']
+    .some(k=>!isDeepStrictEqual(manifest[k],currentManifest[k]))
+  return next
 }
 
 // 설치 경로에서 호스트 프로필을 확인하고 다른 환경으로의 연결을 차단한다.
@@ -95,55 +102,66 @@ export function official(p){
   return p?.pluginKey===key&&!p.isDev&&p.source?.kind==='git'&&
     p.source.url==='https://github.com/'+repo&&hash.test(p.source.resolvedCommit)
 }
+function folder(p){
+  return p?.pluginKey===key&&!p.isDev&&p.source?.kind==='local-path'&&isAbsolute(p.source.reference)
+}
 export function updater(storage,lock,run=cli,get=github){
-  let busy=false, cached
+  let busy=false,cached
   const installed=async()=> (await run(['list'])).plugins.find(p=>p.pluginKey===key)
+  const enabled=async()=>await storage.get('autoInstallStable')===true
   return async mode=>{
     const info={version}
     if(busy)return {...info,status:'busy'}
     busy=true
     let unlock
     try{
-      const p=await installed().catch(()=>null)
-      info.local=!official(p)
-      if(!info.local)info.current=p.source.resolvedCommit
+      if(!['auto','check','install','info'].includes(mode))return {...info,status:'blocked'}
+      if(mode==='auto'&&!await enabled())return info
+      const p=await installed()
+      if(!p)throw Error()
+      info.local=folder(p)
+      if(official(p))info.current=p.source.resolvedCommit
       if(mode==='info')return info
-      if(mode==='auto'&&await storage.get('autoUpdate')!==true)return info
-      // 설정 탭을 다시 열 때만 직전 조회를 재사용한다. 실제 설치 전에는 항상 새로 확인한다.
+      if(!info.local&&!info.current)return {...info,status:'local'}
       const reuse=mode==='check'&&cached?.expires>Date.now()
-      const next=info.next=reuse?cached.next:await latest(get).catch(async error=>{
-        if(get!==github||error.message!=='rate-limit')throw error
-        try{return await gitLatest()}catch{throw error}
-      })
+      const next=info.next=reuse?cached.next:await latest(get)
       if(reuse)info.cached=true
-      if(!reuse)cached={next,expires:Date.now()+300000}
-      if(!p)return {...info,status:'failed'}
-      if(info.local)return {...info,status:'local'}
-      if(next.sha===info.current)return {...info,status:'latest'}
-      if(reuse&&cached.aheadOf===info.current)return {...info,status:'available'}
-      if(compare(next.version,version)<0||!stable.test(version)||
-        (await get('compare/'+info.current+'...'+next.sha)).status!=='ahead')return {...info,status:'blocked'}
+      else cached={next,expires:Date.now()+300000}
+      if(p.version!==version||!stable.test(version)||p.needsReconsent||
+        !/^[a-f0-9]{64}$/.test(p.source.contentHash)||compare(next.version,version)<0)return {...info,status:'blocked'}
+      if(next.version===version)return {...info,status:'latest'}
+      if(info.current&&!(reuse&&cached.aheadOf===info.current)&&(next.sha===info.current||
+        (await get('compare/'+info.current+'...'+next.sha)).status!=='ahead'))return {...info,status:'blocked'}
       cached.aheadOf=info.current
-      if(mode==='check')return {...info,status:'available'}
-      if(mode==='auto'&&(await storage.get('autoUpdate')!==true||await storage.get('attempt')===next.sha))
-        return {...info,status:'available'}
+      const approval={...info,status:'approval',command:'orca plugin install '+repo+'@'+next.sha}
+      if(next.review)return approval
+      if(mode!=='install'&&await storage.get('attempt')===next.sha)
+        return await storage.get('approvalPending')===next.sha?approval:{...info,status:'retry'}
+      if(mode==='check'||(info.local&&!await enabled()))return {...info,status:'available'}
       unlock=lock()
       if(!unlock)return {...info,status:'busy'}
+      // 로컬 원본 폴더 대신 실제 실행 중인 설치 패키지의 해시를 확인한다.
+      const inspected=await run(['inspect',root])
       const now=await installed()
-      if(!official(now)||now.source.resolvedCommit!==info.current||now.source.contentHash!==p.source.contentHash||
-        now.version!==version||now.needsReconsent)return {...info,status:'blocked'}
-      // 고정된 커밋에는 update가 작동하지 않아 검증한 SHA로만 재설치한다.
-      if(mode==='auto'&&await storage.get('autoUpdate')!==true)return {...info,status:'available'}
+      if(!inspected.valid||inspected.contentHash!==p.source.contentHash||!now||now.isDev||
+        !isDeepStrictEqual(now.source,p.source)||now.version!==version||now.needsReconsent)return {...info,status:'blocked'}
+      if((mode==='auto'||info.local)&&!await enabled())return {...info,status:'available'}
       await storage.set('attempt',next.sha)
-      console.info('Git Graph update',mode,info.current,next.sha)
       const result=await run(['install',repo+'@'+next.sha])
-      if(result==='approval')return {...info,status:'approval',command:'orca plugin install '+repo+'@'+next.sha}
+      if(result==='approval'){
+        await storage.set('approvalPending',next.sha)
+        return approval
+      }
       const after=await installed()
-      if(!official(after)||after.source.resolvedCommit!==next.sha)throw Error()
+      if(!official(after)||after.source.resolvedCommit!==next.sha||after.version!==next.version||after.needsReconsent)throw Error()
       return {...info,status:'done'}
     }catch(error){
       if(!info.next&&cached){info.next=cached.next;info.cached=true}
-      if(error.message==='rate-limit')return {...info,status:'limited',retryAt}
+      if(error.message==='rate-limit'){
+        // Git 참조만으로는 공개 릴리스 여부를 증명할 수 없으므로 설치하지 않는다.
+        if(mode==='check'&&get===github&&!info.next)info.next=await gitLatest().catch(()=>null)
+        return {...info,status:'limited',retryAt}
+      }
       return {...info,status:'failed'}
     }
     finally{unlock?.();busy=false}

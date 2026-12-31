@@ -46,11 +46,11 @@ orca plugin open kor-fresh.fresh-git-graph --panel fresh-git-graph --json
 
 ## Updates and local installation
 
-On the official GitHub install, turning on automatic updates also checks immediately. The plugin attempts each eligible commit automatically once. If an attempt fails, use **Update now** to retry. For a folder install, refresh the source folder first, then run `orca plugin update kor-fresh.fresh-git-graph`.
+In **Settings → Updates**, explicitly enable **Automatic updates** to install newer stable GitHub releases from Kor-Fresh. Old check-only preferences do not enable installation. Checks run immediately, at panel startup and every six hours while open. The updater pins the verified release commit and skips equal versions, downgrades, drafts and prereleases.
 
-**Upgrading from 0.1.0 on GitHub?** Run `orca plugin install Kor-Fresh/fresh-git-graph` once to get the updater. From 0.2.0 onward, the plugin compares commit IDs as well as versions. A later commit can be installed even if the version number is unchanged. Leave automatic updates off if you need to keep a specific commit.
+For a folder install, enabling this option allows Orca to switch the installed plugin to the official Git source. Your source folder stays untouched. Leave it off to stay on the folder. If Orca requires approval for a source or access change, review the command shown in Updates. Development installs are excluded.
 
-Settings → Updates shows the installed and latest versions. Update now checks the official GitHub repository and installs only a verified descendant commit, even for a pinned install. Automatic updates are off by default. When enabled, checks run when the panel opens and every six hours while open. Stable vX.Y.Z tags take priority, otherwise main is used. Local and development installs only check. To refresh a local copy, review your source and run the CLI update below. New permissions require manual approval.
+Git activity and pending input can defer installation. Each commit is attempted automatically once. After a failure, select **Update now** to retry.
 
 Run `orca plugin update kor-fresh.fresh-git-graph` to check for updates. GitHub installation prefers the latest `vX.Y.Z` tag and otherwise resolves the default branch to a commit. If the result is `pinned`, repeat `orca plugin install Kor-Fresh/fresh-git-graph` to fetch the latest version. Review any new approval request. Open a local Git workspace to see its graph.
 

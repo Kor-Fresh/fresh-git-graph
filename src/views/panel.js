@@ -154,7 +154,7 @@ function button(label,fn,reason){
   return b
 }
 async function call(type,data={}){
-  const result=await orca.plugin.request('graph',{type,lang:document.documentElement.lang,stamp:state?.stamp||'',...data},{timeoutMs:45000})
+  const result=await orca.plugin.request('graph',{type,lang:document.documentElement.lang,stamp:state?.stamp||'',...data},{timeoutMs:type==='project'||data.project?300000:45000})
   if(result.error) throw Error(result.error)
   return result
 }
@@ -444,6 +444,7 @@ function show(e,items){
   placeMenus()
 }
 const operations=()=>({
+  project:[t('FF 적용'),'pull'],
   switch:[t('체크아웃'),'switch'],detach:[t('리비전 체크아웃'),'switch'],branch:[t('브랜치 만들기'),'add'],
   tag:[t('태그 만들기'),'tag'],worktree:[t('워크트리 만들기'),'worktree'],commit:[t('커밋'),'commit'],
   pick:[t('Cherry-Pick'),'pick'],merge:[t('병합'),'merge'],squash:[t('스쿼시 병합'),'squash'],revert:[t('되돌리기'),'revert'],
@@ -892,11 +893,51 @@ async function revision(initial=''){
   if(rows.length!==1)throw Error(t('하나의 대상만 지정하세요.'))
   await change('detach',rows[0])()
 }
+function projectReport({path,rows,failed,updated}){
+  const count=updated??rows.filter(r=>!r.reason).length
+  const title=(updated===undefined?t('FF 대상'):t('FF 완료'))+' '+count+' · '+t('제외')+' '+(rows.length-count)
+  const lines=[path,...failed.map(name=>name+' · '+t('원격 가져오기 실패')),'']
+  for(const row of rows){
+    const name=(row.current?'* ':'')+row.name
+    const source=row.tracking?' ← '+row.tracking.replace(/^refs\/remotes\//,''):''
+    const status=row.reason||'FF '+row.from.slice(0,10)+' → '+row.to.slice(0,10)
+    lines.push(name+source+' · '+status)
+  }
+  return {title,text:lines.join('\n')}
+}
+async function updateProject(){
+  if(acting||loading)return
+  const before=state, repoId=state.id
+  const title=t('프로젝트 업데이트…')
+  acting=true
+  let refresh=false, report
+  try{
+    if(await ask(title,t('모든 원격 브랜치를 가져온 뒤 로컬 변경 대상을 미리 봅니다.'),null,'','',state.current||'HEAD')===null||before!==state)return
+    refresh=true
+    notice(t('원격 브랜치 가져오는 중…'))
+    const preview=await call('project',{repoId})
+    if(before!==state)return
+    report=projectReport(preview)
+    if(preview.token){
+      if(await ask(title,report.title,null,'','project',report.text)===null||before!==state)return
+      notice(t('실행 중…'))
+      report=projectReport(await call('apply',{repoId,token:preview.token,project:true}))
+    }
+  }finally{
+    acting=false
+    if(refresh&&before===state)await load(scope)
+  }
+  if(state?.id===repoId){
+    output(title,report.text)
+    notice(report.title)
+  }
+}
 function branchPopup(e){
   if(!state)return
   const head={oid:state.head}
   const [branch,tag,worktree]=createItems(head)
-  show(e,[sub(t('프로젝트 업데이트 · 풀 방식'),()=>pullItems(state.refs.find(r=>r.key==='refs/heads/'+state.current))),
+  show(e,[sub(t('현재 브랜치 갱신'),()=>pullItems(state.refs.find(r=>r.key==='refs/heads/'+state.current))),
+    [t('프로젝트 업데이트…'),updateProject],
     [t('커밋 · 스테이징된 변경…'),change('commit',head,t('커밋 메시지'))],[t('푸시…'),change('push',head)],null,branch,worktree,
     [t('태그 또는 리비전 체크아웃…'),()=>revision()],tag,null])
   const actions=[...popup.children]
@@ -1151,9 +1192,13 @@ $('#settings').onclick=e=>{
     const enabled=toggle.getAttribute('aria-checked')!=='true'
     toggle.disabled=true
     try{
-      await orca.storage.set('autoUpdate',enabled)
+      await orca.storage.set('autoInstallStable',enabled)
       toggle.setAttribute('aria-checked',String(enabled))
       if(enabled)await refresh('auto')
+      else if(local){
+        run.title=t('지금 확인')
+        labelIcon(run,'refresh',run.title)
+      }
     }catch{status.textContent=t('설정을 저장하지 못했습니다.')}
     finally{toggle.disabled=false}
   })
@@ -1161,7 +1206,8 @@ $('#settings').onclick=e=>{
   toggle.setAttribute('aria-checked','false')
   const current=el('strong','—'), latest=el('strong','—'),status=el('div')
   status.setAttribute('role','status')
-  const run=button(t('지금 업데이트'),()=>refresh('install'))
+  let local=false
+  const run=button(t('지금 업데이트'),()=>refresh(local&&toggle.getAttribute('aria-checked')!=='true'?'check':'install'))
   run.prepend(icon('refresh'))
   const row=(key,value)=>{
     const line=el('div',key)
@@ -1169,17 +1215,20 @@ $('#settings').onclick=e=>{
     return line
   }
   box.append(row(t('현재 버전'),current),row(t('최신 버전'),latest),toggle,
-    el('small',t('패널 시작 시 및 6시간마다 공식 GitHub를 확인합니다.')),run,status)
+    el('small',t('켜면 즉시, 패널을 열 때와 6시간마다 Kor-Fresh GitHub 정식판을 확인하고 새 버전을 자동 설치합니다. 폴더 설치는 공식 Git 설치로 전환되며 Orca 승인이 필요할 수 있습니다.')),run,status)
   async function refresh(mode){
-    run.disabled=true
+    toggle.disabled=run.disabled=true
     latest.textContent=t('확인 중…')
     status.textContent=t('확인 중…')
     try{
       const data=await call('updates',{mode})
       current.textContent=data.version+(data.current?' · '+data.current.slice(0,8):'')
-      if(data.local){run.title=t('지금 확인');labelIcon(run,'refresh',run.title)}
+      local=data.local
+      run.title=local&&toggle.getAttribute('aria-checked')!=='true'?t('지금 확인'):t('지금 업데이트')
+      labelIcon(run,'refresh',run.title)
       latest.textContent=data.next?data.next.version+' · '+data.next.tag+' · '+data.next.sha.slice(0,8):t('조회 불가')
-      status.textContent=({local:t('공식 Git 설치만 업데이트합니다. 로컬 설치는 조회만 가능합니다.'),
+      status.textContent=({local:t('이 설치 출처에서는 자동 설치할 수 없습니다.'),
+        retry:t('자동 설치가 완료되지 않았습니다. 지금 업데이트로 다시 시도하세요.'),
         blocked:t('버전 또는 이력이 달라 업데이트를 중단했습니다.'),latest:t('최신 버전입니다.'),
         available:t('업데이트할 수 있습니다.'),busy:t('작업 중입니다. 잠시 후 다시 시도하세요.'),
         limited:t('GitHub 조회 한도에 도달했습니다. 잠시 후 다시 확인하세요.'),
@@ -1188,7 +1237,7 @@ $('#settings').onclick=e=>{
       if(data.retryAt)status.append(el('div',t('다시 확인 가능')+' · '+new Date(data.retryAt).toLocaleTimeString(document.documentElement.lang)))
       if(data.command)status.append(el('code',data.command))
     }catch{latest.textContent=t('조회 불가');status.textContent=t('연결 또는 설치 실패. 네트워크와 Orca CLI를 확인하세요.')}
-    finally{run.disabled=false;placeMenus()}
+    finally{toggle.disabled=run.disabled=false;placeMenus()}
   }
   async function selectTab(active){
     for(const [item,panel] of [[tab,list],[themeTab,themes],[updates,box]]){
@@ -1198,7 +1247,8 @@ $('#settings').onclick=e=>{
     }
     placeMenus()
     if(active===box&&!run.disabled){
-      toggle.setAttribute('aria-checked',String(await orca.storage.get('autoUpdate')===true))
+      toggle.disabled=true
+      toggle.setAttribute('aria-checked',String(await orca.storage.get('autoInstallStable')===true))
       await refresh('check')
     }
   }
@@ -1249,7 +1299,14 @@ safe(async()=>{
     if(Object.hasOwn(languageNames,saved))preference=saved
   }catch{failed=t('언어 설정 읽기 실패')}
   localize()
-  const poll=async()=>{try{if(await orca.storage.get('autoUpdate')===true)await call('updates',{mode:'auto'})}catch{}}
+  const poll=async()=>{
+    if(acting||loading||syncing||drag||dialog.open||!popup.hidden)return
+    try{
+      if(await orca.storage.get('autoInstallStable')!==true)return
+      const result=await call('updates',{mode:'auto'})
+      if(['approval','failed','retry','blocked'].includes(result.status))notice(t('설정의 업데이트 탭을 확인하세요.'),true)
+    }catch{notice(t('설정의 업데이트 탭을 확인하세요.'),true)}
+  }
   orca.on('workspace.changed',safe(({context}={})=>{
     if(context?.workspaceId&&context.workspaceId===state?.workspaceId)return
     return resetWorkspace()

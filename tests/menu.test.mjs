@@ -59,6 +59,25 @@ async function exercise(branches){
     if(!dialog.open)dialog.dispatchEvent(new Event('close'))
   }
   const escape=()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
+  $('#branches').click()
+  result.projectMenu=labels(popup).slice(0,2)
+  const calls=[]
+  orca.scenario=q=>{
+    calls.push(q.type)
+    if(q.type==='project')return {token:'preview',path:'sample',failed:[],rows:[
+      {name:'main',current:true,tracking:'refs/remotes/one/main',from:'aaa',to:'bbb'},
+      {name:'topic',reason:'이력 분기'}]}
+    if(q.type==='load')return state
+    throw Error(q.type)
+  }
+  find(/^프로젝트 업데이트/)?.click()
+  respond('#ok')
+  await tick()
+  result.preview=dialog.querySelector('pre').textContent
+  respond('#cancel')
+  await tick()
+  result.projectCalls=calls
+  delete orca.scenario
   await selectFirst()
   context(graph.children[1])
   result.commit=labels(popup)
@@ -284,6 +303,21 @@ async function exercise(branches){
   const updated=graph.querySelector('.refs')
   updated.dispatchEvent(new MouseEvent('mouseenter'))
   result.updated=items()
+  const settings=new Map([['autoUpdate',true]])
+  orca.storage={async get(k){return settings.get(k)},async set(k,v){settings.set(k,v)}}
+  const modes=[]
+  orca.scenario=q=>{
+    if(q.type==='updates')modes.push(q.mode)
+    return {version:'0.5.0',local:true,status:'latest'}
+  }
+  $('#settings').click()
+  await popup.querySelectorAll('[role=tab]')[2].onclick()
+  const toggle=$('.updates [role=switch]')
+  result.install=[toggle.getAttribute('aria-checked')]
+  await toggle.onclick()
+  result.install.push(settings.get('autoInstallStable'))
+  await toggle.onclick()
+  result.install.push(settings.get('autoInstallStable'),modes)
   return result
 }
 
@@ -404,6 +438,15 @@ test('패널 재시작과 작업공간 격리',skipChrome,t=>{
 })
 test('Git 메뉴 패널',skipChrome,async t=>{
   const r=runPanel(t,exercise,branches)
+  await t.test('현재 브랜치 갱신과 프로젝트 업데이트 분리 및 미리보기 취소 후 그래프 갱신',()=>{
+    assert.deepEqual(r.projectMenu,['현재 브랜치 갱신','프로젝트 업데이트…'])
+    assert.match(r.preview,/main ← one\/main · FF aaa → bbb/)
+    assert.match(r.preview,/topic · 이력 분기/)
+    assert.deepEqual(r.projectCalls,['project','load'])
+  })
+  await t.test('이전 조회 동의를 자동 설치로 승격하지 않고 새로 켤 때만 즉시 적용',()=>{
+    assert.deepEqual(r.install,['false',true,false,['check','auto']])
+  })
   await t.test('같은 작업공간 알림은 검색 입력을 지우지 않음',()=>assert.equal(r.sameWorkspace,'first'))
   const refs=[['head','HEAD'],...branches.map((name,i)=>[i===3?'remotes':'heads',name])]
   await t.test('HEAD와 네 브랜치 유형별 아이콘 및 현재 브랜치 대표명',()=>{

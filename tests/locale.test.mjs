@@ -11,7 +11,7 @@ test('지역 코드와 수동 언어 선택, 자동 복귀 및 영어 기본값'
   }
 })
 test('패널과 워커의 번역 키가 세 언어에 모두 있다',()=>{
-  for(const path of ['views/panel.js','worker.mjs','utils/git.mjs']){
+  for(const path of ['views/panel.js','worker.mjs','utils/git.mjs','utils/project.mjs']){
     const src=readFileSync(new URL('../src/'+path,import.meta.url),'utf8')
     for(const [,key] of src.matchAll(/\bt\('([^']+)'\)/g))assert.ok(Object.hasOwn(messages,key.replaceAll('\\n','\n')),key)
   }
