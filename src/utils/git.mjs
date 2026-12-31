@@ -175,6 +175,32 @@ export async function inspect({git}, s, {oid, mode, file}) {
     : git(...args,...safe,'--no-renames','--',file)
 }
 
+async function checkMergePaths(git,head,oid){
+  // 공통 조상 이후 추가된 파일과 이름 변경의 도착 경로를 확인한다.
+  const added=await git('diff','--no-ext-diff','--no-renames','--diff-filter=A','--name-only','-z',head+'...'+oid,'--')
+  if(!added)return
+  const insensitive=(await git('config','--type=bool','--default=false','--get','core.ignorecase')).trim()==='true'
+  const normalize=path=>insensitive?path.toLowerCase():path
+  const files=new Set(),dirs=new Set(),roots=new Set()
+  for(const path of added.split('\0').filter(Boolean)){
+    roots.add(path.split('/')[0])
+    const key=normalize(path)
+    files.add(key)
+    for(let i=key.indexOf('/');i>=0;i=key.indexOf('/',i+1))dirs.add(key.slice(0,i))
+  }
+  // 무관한 빌드 폴더는 탐색하지 않고 대상 경로 안에서는 무시된 파일도 보호한다.
+  const paths=[...roots].map(path=>(insensitive?':(icase,literal)':':(literal)')+path)
+  for(let offset=0;offset<paths.length;offset+=64){
+    const others=await git('--no-literal-pathspecs','ls-files','--others','-z','--',...paths.slice(offset,offset+64))
+    for(const path of others.split('\0').filter(Boolean)){
+      const key=normalize(path.replace(/\/$/,''))
+      let conflict=files.has(key)||dirs.has(key)
+      for(let i=key.indexOf('/');!conflict&&i>=0;i=key.indexOf('/',i+1))conflict=files.has(key.slice(0,i))
+      requireValid(!conflict,t('병합 경로 충돌 · ')+path+t(' · 파일을 다른 위치로 옮기거나 이름을 바꾼 뒤 다시 시도하세요.'))
+    }
+  }
+}
+
 export async function plan({git,root}, s, {action,oid,key,value=''}) {
   const ref = s.refs.find(r=>r.key===key)
   const local = ref?.kind==='heads'
@@ -195,7 +221,8 @@ export async function plan({git,root}, s, {action,oid,key,value=''}) {
     return [t('진행 중인 ')+command+t(' 중단 · 충돌 해결 내용이 사라질 수 있습니다'),[command,'--abort']]
   }
   requireValid(!s.op,t('진행 중인 작업 또는 잠금 · ')+s.op)
-  requireValid(!s.dirty || action==='commit',t('변경 사항을 먼저 정리하세요. 추적하지 않는 파일도 포함됩니다.'))
+  if(action==='merge')requireValid(s.changes.every(c=>c.kind==='untracked'),t('추적 중인 파일과 스테이징된 변경을 먼저 정리하세요.'))
+  else requireValid(!s.dirty || action==='commit',t('변경 사항을 먼저 정리하세요. 추적하지 않는 파일도 포함됩니다.'))
   if(action==='commit') {
     requireValid(!s.unstaged,t('스테이징하지 않은 변경이 있습니다.'))
     requireValid(s.staged && current && /^feat:: \S/.test(value) && !/\bstart\b/i.test(value),t('스테이징과 feat:: 형식의 메시지가 필요합니다.'))
@@ -221,6 +248,13 @@ export async function plan({git,root}, s, {action,oid,key,value=''}) {
   }
   if(action==='detach') return [t('분리된 HEAD로 체크아웃 → ')+target,['switch','--no-overwrite-ignore','--detach',oid]]
   requireValid(current && s.head,t('로컬 브랜치를 먼저 체크아웃하세요.'))
+  if(action==='merge'){
+    const source=local?t('로컬 브랜치'):ref?.kind==='remotes'?t('원격 추적 브랜치'):''
+    const summary=(source?source+' · ':'')+target+' → '+head
+    if(!(await git('rev-list','-1',oid,'--not',s.head,'--')).trim())return [t('최신 상태')+' · '+summary,null]
+    await checkMergePaths(git,s.head,oid)
+    return [summary+t(' 병합'),['merge','--no-edit','--no-autostash','--no-overwrite-ignore',oid]]
+  }
   if(action==='push'){
     requireValid(s.github,t('GitHub origin이 필요합니다.'))
     const url=s.github+'.git'
@@ -271,7 +305,6 @@ export async function plan({git,root}, s, {action,oid,key,value=''}) {
     return [t('최신 커밋 메시지 변경 · ')+value,['commit','--amend','-m',value]]
   }
   const actions = {
-    merge:[target+' → '+head+t(' 병합'),['merge','--no-edit','--no-overwrite-ignore',oid]],
     rebase:[head+' → '+target+t(' 위로 리베이스'),['rebase','--no-autostash',oid]],
     pick:[target+' → '+head+t(' 체리픽'),['cherry-pick',oid]],
     revert:[target+t(' 되돌리기 커밋 생성'),['revert','--no-edit',oid]],

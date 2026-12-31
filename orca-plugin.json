@@ -3,7 +3,7 @@
   "id": "fresh-git-graph",
   "publisher": "kor-fresh",
   "name": "Git Graph",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Git history, branches and file diffs for the active workspace",
   "engines": {
     "orca": ">=1.4.247"

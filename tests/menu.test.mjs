@@ -156,6 +156,14 @@ async function exercise(branches){
   await merge
   result.cancel=restored()
   result.cancelApplied=orca.requests.some(q=>q.type==='apply')
+  const latestCalls=[]
+  orca.scenario=q=>{
+    latestCalls.push(q.type)
+    return {upToDate:true,summary:'최신 상태 · 로컬 브랜치 · topic'}
+  }
+  await change('merge',state.refs.find(r=>r.key==='refs/heads/topic'))()
+  result.latest=[latestCalls,dialog.open,$('#notice').textContent]
+  delete orca.scenario
 
   async function confirm(node,pattern){
     context(node)
@@ -540,6 +548,7 @@ test('Git 메뉴 패널',skipChrome,async t=>{
     assert.deepEqual([r.merge?.action,r.merge?.key,r.merge?.oid],['merge','refs/heads/topic','abcdef1'])
     assert.equal(r.confirmMerge,true)
     assert.equal(r.cancelApplied,false)
+    assert.deepEqual(r.latest,[['prepare'],false,'최신 상태 · 로컬 브랜치 · topic'])
     assert.deepEqual([r.pick?.action,r.pick?.oid],['pick','abcdef1'])
     assert.match(r.error,/모의 실행 실패/)
   })

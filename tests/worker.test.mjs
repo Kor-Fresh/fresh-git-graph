@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs'
+import {mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import activate from '../src/worker.mjs'
@@ -228,6 +228,66 @@ test('입력 검증과 승인 토큰 재사용, 변경 및 충돌 보호',async 
   assert.equal(git('log','-1','--format=%s'),'feat:: 수정')
   await change('undo')
   assert.ok(git('diff','--cached','--name-only'))
+})
+
+test('병합만 무관한 미추적 파일을 보존하고 로컬 최신과 원격 추적 대상을 구별한다',async t=>{
+  const {git,add,prepare,apply,workspace,file}=fixture(t)
+  git('switch','-qc','side')
+  add('두 번째')
+  const oid=git('rev-parse','HEAD')
+  git('update-ref','refs/remotes/origin/side',oid)
+  git('switch','-q','main')
+  const path=join(workspace.path,'.run','ErpApplication (erp-api).run.xml')
+  mkdirSync(dirname(path))
+  writeFileSync(path,'한글 설정\r\n')
+  const local={key:'refs/heads/side',oid}
+  assert.ok((await prepare('squash',local)).error)
+  const remote=await prepare('merge',{key:'refs/remotes/origin/side',oid})
+  assert.ok(remote.token,remote.error)
+  assert.match(remote.summary,/원격 추적.*origin\/side/)
+  const ticket=await prepare('merge',local)
+  assert.match(ticket.summary,/로컬.*side/)
+  assert.ok((await apply(ticket.token)).done)
+  assert.equal(git('rev-parse','HEAD'),oid)
+  assert.equal(readFileSync(path,'utf8'),'한글 설정\r\n')
+  add('이미 병합된 브랜치보다 앞선 커밋')
+  const latest=await prepare('merge',local)
+  assert.ok(latest.upToDate&&!latest.token)
+  writeFileSync(file,'편집')
+  assert.ok((await prepare('merge',local)).error)
+  git('add','--','한 글.txt')
+  assert.ok((await prepare('merge',local)).error)
+})
+
+test('일반 병합은 무관한 파일을 유지하고 미추적·무시 파일과 상하위 경로 충돌을 막는다',async t=>{
+  const {git,workspace,add,prepare,apply}=fixture(t)
+  const path=name=>join(workspace.path,name)
+  git('switch','-qc','side')
+  mkdirSync(path('설정 폴더'))
+  for(const name of ['설정 폴더/안.txt','새 파일','기존 폴더'])writeFileSync(path(name),'incoming')
+  git('add','.')
+  git('commit','-qm','feat:: 파일 추가')
+  const oid=git('rev-parse','HEAD')
+  git('switch','-q','main')
+  add('로컬')
+  writeFileSync(path('.gitignore'),'새 파일\n')
+  for(const name of ['설정 폴더','기존 폴더/보존.txt','새 파일']){
+    if(name.includes('/'))mkdirSync(dirname(path(name)))
+    writeFileSync(path(name),'keep')
+    const result=await prepare('merge',{oid})
+    assert.ok(result.error?.includes(name),result.error)
+    assert.equal(readFileSync(path(name),'utf8'),'keep')
+    rmSync(path(name.split('/')[0]),{recursive:true})
+  }
+  const ticket=await prepare('merge',{oid})
+  assert.ok(ticket.token,ticket.error)
+  writeFileSync(path('새 파일'),'keep')
+  assert.match((await apply(ticket.token)).error,/새 파일/)
+  assert.equal(readFileSync(path('새 파일'),'utf8'),'keep')
+  rmSync(path('새 파일'))
+  assert.ok((await apply((await prepare('merge',{oid})).token)).done)
+  assert.equal(git('rev-parse','HEAD^2'),oid)
+  assert.equal(readFileSync(path('.gitignore'),'utf8'),'새 파일\n')
 })
 
 test('워커에서 브랜치 전환, 병합 충돌과 중단, 타 워크트리 보호',async t=>{

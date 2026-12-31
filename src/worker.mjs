@@ -93,6 +93,7 @@ export default function activate(orca) {
       if(type==='inspect') return {data:await inspect(repo,s,input)}
       requireValid(type==='prepare' && !writing)
       const [summary,args] = await plan(repo,s,input)
+      if(!args)return {upToDate:true,summary}
       const token = randomUUID()
       pending = {token,input,stamp,expires:Date.now()+60000}
       return {token,summary,command:input.action==='checks'?'gh api · pulls / check-runs':'git '+args.map(a=>JSON.stringify(a)).join(' '),path:repo.root}

@@ -533,6 +533,7 @@ function change(action,row,label,draft){
     close()
     const ticket=await call('prepare',{action,oid:row?.oid||'',key:row?.key||'',value})
     if(stamp!==state?.stamp)return
+    if(ticket.upToDate)return notice(ticket.summary)
     const external=action==='checks'
     const current=state.current||'HEAD'
     const details=t('현재  ')+current+' · '+state.head+t('\n저장소  ')+ticket.path+'\n\n'+ticket.command
